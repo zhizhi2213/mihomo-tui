@@ -4,7 +4,7 @@ use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{
-        Block, BorderType, Borders, Cell, List, ListItem, Paragraph, Row,
+        Block, BorderType, Borders, Cell, Clear, List, ListItem, Paragraph, Row,
         Sparkline, Table, Tabs, Wrap,
     },
     Frame,
@@ -32,6 +32,10 @@ pub fn draw_ui(f: &mut Frame, app: &App) {
     }
 
     draw_footer(f, app, chunks[2]);
+
+    if app.is_selecting_config {
+        draw_config_modal(f, app);
+    }
 }
 
 fn draw_header(f: &mut Frame, app: &App, area: Rect) {
@@ -103,12 +107,14 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
             Span::raw(" 导航 | "),
             Span::styled("[Enter]", Style::default().fg(Color::Cyan)),
             Span::raw(" 确认选择 | "),
+            Span::styled("[c]", Style::default().fg(Color::Yellow)),
+            Span::raw(" 切换配置 | "),
             Span::styled("[t]", Style::default().fg(Color::Yellow)),
             Span::raw(" 节点测速 | "),
             Span::styled("[T]", Style::default().fg(Color::Yellow)),
             Span::raw(" TUN开关 | "),
             Span::styled("[r]", Style::default().fg(Color::Magenta)),
-            Span::raw(" 重启核心 | "),
+            Span::raw(" 重启 | "),
             Span::styled("[q]", Style::default().fg(Color::Red)),
             Span::raw(" 退出"),
         ])
@@ -154,7 +160,6 @@ fn draw_overview(f: &mut Frame, app: &App, area: Rect) {
         ])
         .split(area);
 
-    // 1. Traffic Charts
     let chart_chunks = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
@@ -187,7 +192,6 @@ fn draw_overview(f: &mut Frame, app: &App, area: Rect) {
         .style(Style::default().fg(Color::Cyan));
     f.render_widget(down_sparkline, chart_chunks[1]);
 
-    // 2. Info Cards
     let info_chunks = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
@@ -242,7 +246,19 @@ fn draw_overview(f: &mut Frame, app: &App, area: Rect) {
     let mixed_port = app.configs.mixed_port.unwrap_or(7893);
     let http_port = app.configs.port.unwrap_or(7890);
 
+    let active_cfg_name = std::path::Path::new(&app.active_config_path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("clashVerge.yaml");
+
     let net_text = vec![
+        Line::from(vec![
+            Span::styled("• 当前配置文件:  ", Style::default().add_modifier(Modifier::BOLD)),
+            Span::styled(
+                format!("📁 {}", active_cfg_name),
+                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+            ),
+        ]),
         Line::from(vec![
             Span::styled("• 分流路由模式:  ", Style::default().add_modifier(Modifier::BOLD)),
             Span::styled(
@@ -268,20 +284,13 @@ fn draw_overview(f: &mut Frame, app: &App, area: Rect) {
                 Style::default().fg(Color::DarkGray),
             ),
         ]),
-        Line::from(vec![
-            Span::styled("• Web 面板地址:  ", Style::default().add_modifier(Modifier::BOLD)),
-            Span::styled(
-                "https://metacubex.github.io/metacubexd/#/overview",
-                Style::default().fg(Color::Blue),
-            ),
-        ]),
     ];
 
     let net_card = Paragraph::new(net_text).block(
         Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .title(" 🛡️ 路由模式与网络端口 ")
+            .title(" 🛡️ 路由模式与配置 ")
             .border_style(Style::default().fg(Color::Cyan)),
     );
     f.render_widget(net_card, info_chunks[1]);
@@ -308,7 +317,6 @@ fn draw_proxies(f: &mut Frame, app: &App, area: Rect) {
     let current_group_idx = app.group_index.min(groups.len().saturating_sub(1));
     let current_group_name = &groups[current_group_idx];
 
-    // Left List: Groups
     let group_items: Vec<ListItem> = groups
         .iter()
         .enumerate()
@@ -336,7 +344,6 @@ fn draw_proxies(f: &mut Frame, app: &App, area: Rect) {
     );
     f.render_widget(groups_list, chunks[0]);
 
-    // Right List: Nodes for selected group
     let nodes = app
         .proxies
         .get(current_group_name)
@@ -620,8 +627,13 @@ fn draw_logs(f: &mut Frame, _app: &App, area: Rect) {
 
 fn draw_config(f: &mut Frame, app: &App, area: Rect) {
     let tun_enable = app.configs.tun.as_ref().and_then(|t| t.enable).unwrap_or(false);
+    let active_cfg_name = std::path::Path::new(&app.active_config_path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("clashVerge.yaml");
 
     let items = vec![
+        format!("📁 切换/热重载 YAML 配置文件 (当前: {})", active_cfg_name),
         format!(
             "🛡️  TUN 模式: {}",
             if tun_enable {
@@ -634,7 +646,7 @@ fn draw_config(f: &mut Frame, app: &App, area: Rect) {
         "🌍 分流模式: 切换为 全局代理 (GLOBAL)".to_string(),
         "⚡ 分流模式: 切换为 全局直连 (DIRECT)".to_string(),
         "🌐 macOS Wi-Fi 系统代理开关".to_string(),
-        "🔄 同步 iCloud 配置并重启核心 (Restart)".to_string(),
+        "🔄 同步配置并重启核心 (Restart)".to_string(),
         if app.is_running {
             "🔴 停止 Mihomo 核心 (Stop)".to_string()
         } else {
@@ -669,4 +681,75 @@ fn draw_config(f: &mut Frame, app: &App, area: Rect) {
     );
 
     f.render_widget(list, area);
+}
+
+fn draw_config_modal(f: &mut Frame, app: &App) {
+    let area = centered_rect(65, 60, f.area());
+    f.render_widget(Clear, area);
+
+    let items: Vec<ListItem> = app
+        .available_configs
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let is_active = c.path == app.active_config_path;
+            let marker = if is_active { "✓ " } else { "  " };
+            let size_str = format_bytes(c.size_bytes);
+            let content = Line::from(vec![
+                Span::styled(
+                    marker,
+                    Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    format!("{:<20}", c.name),
+                    Style::default().add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(format!("[{:>7}]  ", size_str), Style::default().fg(Color::DarkGray)),
+                Span::styled(format!("({})", c.source), Style::default().fg(Color::Cyan)),
+            ]);
+
+            let style = if i == app.selected_config_idx {
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD)
+            } else if is_active {
+                Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+
+            ListItem::new(content).style(style)
+        })
+        .collect();
+
+    let list = List::new(items).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Double)
+            .title(" 📁 选择自定义 YAML 配置文件 [Enter 热重载 / ESC 取消] ")
+            .border_style(Style::default().fg(Color::Yellow)),
+    );
+
+    f.render_widget(list, area);
+}
+
+fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
+    let popup_layout = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Percentage((100 - percent_y) / 2),
+            Constraint::Percentage(percent_y),
+            Constraint::Percentage((100 - percent_y) / 2),
+        ])
+        .split(r);
+
+    Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage((100 - percent_x) / 2),
+            Constraint::Percentage(percent_x),
+            Constraint::Percentage((100 - percent_x) / 2),
+        ])
+        .split(popup_layout[1])[1]
 }

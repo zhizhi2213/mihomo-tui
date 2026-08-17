@@ -77,15 +77,16 @@ source ~/.zshrc  # 或 source ~/.bashrc
 | 快捷键 | 功能说明 |
 | :--- | :--- |
 | `Tab` 或 `1`~`6` | 快速在 6 大功能 Tab 标签页间切换 |
+| `c` (小写) | **📁 一键呼出 YAML 配置文件选择弹窗 (支持热重载切换)** |
 | `↑` / `↓` (或 `j`/`k`) | 上下移动光标浏览列表 |
 | `←` / `→` (或 `h`/`l`) | 切换策略组 / 栏目 |
-| `Enter` | 确认选择（切换节点 / 执行控制设置） |
+| `Enter` | 确认选择（切换节点 / 切换配置 / 执行控制设置） |
 | `t` | 对当前策略组触发即时延迟测速 (Health Check) |
 | `T` (大写) | 一键开启 / 关闭 TUN 虚拟网卡模式 |
 | `r` | 一键同步配置并重启核心 |
 | `d` | 切断选中的网络连接 |
 | `C` (大写) | 一键清空所有活跃网络连接 |
-| `q` 或 `ESC` | 退出终端 Dashboard |
+| `q` 或 `ESC` | 退出终端 Dashboard / 关闭弹窗 |
 
 ---
 
@@ -98,10 +99,16 @@ source ~/.zshrc  # 或 source ~/.bashrc
 mm
 # 或 mihomo-tui
 
-# 核心启停与重启
-mm start         # 启动核心
-mm stop          # 停止核心
-mm restart       # 重启核心
+# 核心启停与指定配置
+mm start                          # 启动核心 (默认配置)
+mm start -c ~/my-config.yaml     # 启动核心并加载指定自定义 YAML 配置
+mm stop                           # 停止核心
+mm restart                        # 重启核心
+mm restart -c ~/my-config.yaml   # 重启核心并加载指定配置
+
+# 配置文件管理与热重载
+mm config                         # 交互式选择已扫描到的 YAML 配置并热重载
+mm config /path/to/custom.yaml   # 直接指定并热重载某个 YAML 配置文件
 
 # 节点与网络控制
 mm test          # 批量节点测速

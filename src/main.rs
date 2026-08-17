@@ -3,7 +3,7 @@ mod app;
 mod ui;
 
 use api::MihomoClient;
-use app::{format_bytes, App, Tab};
+use app::{dirs_icloud_config, dirs_local_config, find_available_configs, format_bytes, App, Tab};
 use clap::{Parser, Subcommand};
 use crossterm::{
     event::{self, Event, KeyCode, KeyEventKind},
@@ -13,6 +13,7 @@ use crossterm::{
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 use std::io;
+use std::path::Path;
 use std::time::Duration;
 
 #[derive(Parser)]
@@ -27,18 +28,33 @@ struct Cli {
     /// API Base URL (default: http://127.0.0.1:9090)
     #[arg(short, long, env = "MIHOMO_API", default_value = "http://127.0.0.1:9090")]
     api: String,
+
+    /// Custom YAML configuration file path
+    #[arg(short, long, env = "MIHOMO_CONFIG")]
+    config: Option<String>,
 }
 
 #[derive(Subcommand)]
 enum Commands {
     /// Launch the interactive TUI Dashboard (Default)
     Tui,
-    /// Start the Mihomo core
-    Start,
+    /// Start the Mihomo core (supports -c / --config)
+    Start {
+        #[arg(short, long)]
+        config: Option<String>,
+    },
     /// Stop the Mihomo core
     Stop,
-    /// Restart the Mihomo core (sync config from iCloud)
-    Restart,
+    /// Restart the Mihomo core (supports -c / --config)
+    Restart {
+        #[arg(short, long)]
+        config: Option<String>,
+    },
+    /// Interactive selection or hot reload of YAML config
+    Config {
+        /// Optional path to YAML config file
+        path: Option<String>,
+    },
     /// Display full system and core status
     Status,
     /// Test node latency / health check
@@ -65,9 +81,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let client = MihomoClient::new(&cli.api);
 
     match cli.command {
-        Some(Commands::Start) => cmd_start(),
+        Some(Commands::Start { config }) => {
+            let cfg_path = config.or(cli.config);
+            cmd_start(cfg_path.as_deref());
+        }
         Some(Commands::Stop) => cmd_stop(),
-        Some(Commands::Restart) => cmd_restart(),
+        Some(Commands::Restart { config }) => {
+            let cfg_path = config.or(cli.config);
+            cmd_restart(cfg_path.as_deref());
+        }
+        Some(Commands::Config { path }) => {
+            cmd_select_config(&client, path.as_deref()).await?;
+        }
         Some(Commands::Status) => cmd_status(&client).await?,
         Some(Commands::Test) => cmd_test(&client).await?,
         Some(Commands::Tun { state }) => cmd_tun(&client, state.as_deref()).await?,
@@ -93,21 +118,52 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn cmd_start() {
+fn resolve_config_path(custom_path: Option<&str>) -> (String, String) {
     let local_dir = dirs_local_config();
-    let local_config = format!("{}/clashVerge.yaml", local_dir);
-    let icloud_config = dirs_icloud_config();
-
     let _ = std::fs::create_dir_all(&local_dir);
-    if std::path::Path::new(&icloud_config).exists() {
-        let _ = std::fs::copy(&icloud_config, &local_config);
+
+    if let Some(p) = custom_path {
+        let abs_path = if p.starts_with('~') {
+            let home = std::env::var("HOME").unwrap_or_default();
+            p.replacen('~', &home, 1)
+        } else if Path::new(p).is_relative() {
+            std::env::current_dir()
+                .map(|cd| cd.join(p).to_string_lossy().to_string())
+                .unwrap_or_else(|_| p.to_string())
+        } else {
+            p.to_string()
+        };
+        (local_dir, abs_path)
+    } else {
+        let local_config = format!("{}/clashVerge.yaml", local_dir);
+        let icloud_config = dirs_icloud_config();
+        if Path::new(&icloud_config).exists() {
+            let _ = std::fs::copy(&icloud_config, &local_config);
+        }
+        (local_dir, local_config)
+    }
+}
+
+fn cmd_start(custom_config: Option<&str>) {
+    let (local_dir, target_config) = resolve_config_path(custom_config);
+
+    if !Path::new(&target_config).exists() {
+        eprintln!("❌ 配置文件不存在: {}", target_config);
+        return;
     }
 
     let _ = std::process::Command::new("sudo")
-        .args(["/opt/homebrew/bin/mihomo", "-d", &local_dir, "-f", &local_config])
+        .args([
+            "/opt/homebrew/bin/mihomo",
+            "-d",
+            &local_dir,
+            "-f",
+            &target_config,
+        ])
         .spawn();
 
     println!("🟢 Mihomo 核心已启动 (TUN 模式已就绪)");
+    println!("📁 当前加载配置: {}", target_config);
 }
 
 fn cmd_stop() {
@@ -120,11 +176,80 @@ fn cmd_stop() {
     println!("🔴 Mihomo 核心已停止");
 }
 
-fn cmd_restart() {
+fn cmd_restart(custom_config: Option<&str>) {
     cmd_stop();
     std::thread::sleep(Duration::from_millis(800));
-    cmd_start();
-    println!("🔄 Mihomo 核心已重启 (已同步最新配置)");
+    cmd_start(custom_config);
+    println!("🔄 Mihomo 核心已重启");
+}
+
+async fn cmd_select_config(
+    client: &MihomoClient,
+    path: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(p) = path {
+        let abs = if p.starts_with('~') {
+            let home = std::env::var("HOME").unwrap_or_default();
+            p.replacen('~', &home, 1)
+        } else {
+            p.to_string()
+        };
+
+        if !Path::new(&abs).exists() {
+            eprintln!("❌ 配置文件不存在: {}", abs);
+            return Ok(());
+        }
+
+        println!("⏳ 正在热重载配置: {}", abs);
+        client.reload_config(&abs).await?;
+        println!("✅ 配置文件热重载成功！");
+        return Ok(());
+    }
+
+    let configs = find_available_configs();
+    if configs.is_empty() {
+        println!("⚠️ 未在 ~/.config/mihomo 或 iCloud 目录下找到任何 YAML 配置文件");
+        return Ok(());
+    }
+
+    println!("\n📁 发现以下可用 YAML 配置文件:");
+    for (i, c) in configs.iter().enumerate() {
+        println!(
+            " {:2}) {:<20} [{:>7}] ({})",
+            i + 1,
+            c.name,
+            format_bytes(c.size_bytes),
+            c.source
+        );
+    }
+    println!("  0) 取消返回");
+
+    use std::io::Write;
+    print!("\n请选择要加载/热重载的配置 (输入编号): ");
+    io::stdout().flush()?;
+
+    let mut input = String::new();
+    io::stdin().read_line(&mut input)?;
+    let choice = input.trim();
+
+    if choice == "0" || choice.is_empty() {
+        return Ok(());
+    }
+
+    if let Ok(idx) = choice.parse::<usize>() {
+        if idx > 0 && idx <= configs.len() {
+            let selected = &configs[idx - 1];
+            println!("⏳ 正在热重载配置 -> {} ({})", selected.name, selected.path);
+            if let Err(_e) = client.reload_config(&selected.path).await {
+                eprintln!("⚠️ 核心可能未运行，正在尝试重新启动核心并加载该配置...");
+                cmd_restart(Some(&selected.path));
+            } else {
+                println!("✅ 成功热重载配置: {}", selected.name);
+            }
+        }
+    }
+
+    Ok(())
 }
 
 async fn cmd_status(client: &MihomoClient) -> Result<(), reqwest::Error> {
@@ -216,16 +341,6 @@ async fn cmd_mode(client: &MihomoClient, mode: &str) -> Result<(), reqwest::Erro
     Ok(())
 }
 
-fn dirs_local_config() -> String {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/Users/zhao".to_string());
-    format!("{}/.config/mihomo", home)
-}
-
-fn dirs_icloud_config() -> String {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/Users/zhao".to_string());
-    format!("{}/Library/Mobile Documents/com~apple~CloudDocs/config/clashVerge.yaml", home)
-}
-
 // ==================== TUI Application Runner ====================
 
 async fn run_tui(client: MihomoClient) -> Result<(), Box<dyn std::error::Error>> {
@@ -252,6 +367,43 @@ async fn run_tui(client: MihomoClient) -> Result<(), Box<dyn std::error::Error>>
         if event::poll(timeout)? {
             if let Event::Key(key) = event::read()? {
                 if key.kind == KeyEventKind::Press {
+                    if app.is_selecting_config {
+                        match key.code {
+                            KeyCode::Esc | KeyCode::Char('q') => {
+                                app.is_selecting_config = false;
+                            }
+                            KeyCode::Up | KeyCode::Char('k') => {
+                                app.selected_config_idx = app.selected_config_idx.saturating_sub(1);
+                            }
+                            KeyCode::Down | KeyCode::Char('j') => {
+                                if !app.available_configs.is_empty() {
+                                    app.selected_config_idx = (app.selected_config_idx + 1)
+                                        .min(app.available_configs.len() - 1);
+                                }
+                            }
+                            KeyCode::Enter => {
+                                if let Some(target) = app.available_configs.get(app.selected_config_idx).cloned() {
+                                    app.set_status(format!("正在热重载配置: {}...", target.name));
+                                    match app.client.reload_config(&target.path).await {
+                                        Ok(_) => {
+                                            app.active_config_path = target.path.clone();
+                                            app.set_status(format!("✅ 已成功热重载配置: {}", target.name));
+                                            if let Ok(p) = app.client.get_proxies().await {
+                                                app.proxies = p.proxies;
+                                            }
+                                        }
+                                        Err(e) => {
+                                            app.set_status(format!("❌ 热重载失败: {}", e));
+                                        }
+                                    }
+                                }
+                                app.is_selecting_config = false;
+                            }
+                            _ => {}
+                        }
+                        continue;
+                    }
+
                     match key.code {
                         KeyCode::Char('q') | KeyCode::Esc => break,
                         KeyCode::Tab => {
@@ -264,6 +416,11 @@ async fn run_tui(client: MihomoClient) -> Result<(), Box<dyn std::error::Error>>
                         KeyCode::Char('4') => app.active_tab = Tab::Rules,
                         KeyCode::Char('5') => app.active_tab = Tab::Logs,
                         KeyCode::Char('6') => app.active_tab = Tab::Config,
+
+                        KeyCode::Char('c') => {
+                            app.reload_configs_list();
+                            app.is_selecting_config = true;
+                        }
 
                         KeyCode::Up | KeyCode::Char('k') => match app.active_tab {
                             Tab::Proxies => app.node_index = app.node_index.saturating_sub(1),
@@ -308,44 +465,48 @@ async fn run_tui(client: MihomoClient) -> Result<(), Box<dyn std::error::Error>>
                             }
                             Tab::Config => match app.config_index {
                                 0 => {
+                                    app.reload_configs_list();
+                                    app.is_selecting_config = true;
+                                }
+                                1 => {
                                     let tun_now = app.configs.tun.as_ref().and_then(|t| t.enable).unwrap_or(false);
                                     let _ = app.client.patch_configs(serde_json::json!({ "tun": { "enable": !tun_now } })).await;
                                     app.set_status(format!("TUN 模式已 {}", if !tun_now { "开启" } else { "关闭" }));
                                 }
-                                1 => {
+                                2 => {
                                     let _ = app.client.patch_configs(serde_json::json!({ "mode": "rule" })).await;
                                     app.set_status("分流模式已切换为: RULE".to_string());
                                 }
-                                2 => {
+                                3 => {
                                     let _ = app.client.patch_configs(serde_json::json!({ "mode": "global" })).await;
                                     app.set_status("分流模式已切换为: GLOBAL".to_string());
                                 }
-                                3 => {
+                                4 => {
                                     let _ = app.client.patch_configs(serde_json::json!({ "mode": "direct" })).await;
                                     app.set_status("分流模式已切换为: DIRECT".to_string());
                                 }
-                                4 => {
+                                5 => {
                                     let _ = cmd_sys(None);
                                     app.set_status("系统代理状态已切换".to_string());
                                 }
-                                5 => {
-                                    cmd_restart();
+                                6 => {
+                                    cmd_restart(Some(&app.active_config_path));
                                     app.set_status("核心已重启并同步配置".to_string());
                                 }
-                                6 => {
+                                7 => {
                                     if app.is_running {
                                         cmd_stop();
                                         app.set_status("核心已停止".to_string());
                                     } else {
-                                        cmd_start();
+                                        cmd_start(Some(&app.active_config_path));
                                         app.set_status("核心已启动".to_string());
                                     }
                                 }
-                                7 => {
+                                8 => {
                                     let _ = app.client.close_all_connections().await;
                                     app.set_status("已清空所有活跃网络连接".to_string());
                                 }
-                                8 => {
+                                9 => {
                                     let _ = std::process::Command::new("open")
                                         .arg("https://metacubex.github.io/metacubexd/#/overview")
                                         .spawn();
@@ -389,8 +550,8 @@ async fn run_tui(client: MihomoClient) -> Result<(), Box<dyn std::error::Error>>
                             app.set_status("已清空所有网络连接".to_string());
                         }
                         KeyCode::Char('r') => {
-                            cmd_restart();
-                            app.set_status("核心已重启并同步配置".to_string());
+                            cmd_restart(Some(&app.active_config_path));
+                            app.set_status("核心已重启并加载配置".to_string());
                         }
                         _ => {}
                     }

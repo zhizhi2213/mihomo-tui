@@ -1,5 +1,6 @@
 use crate::api::*;
 use std::collections::HashMap;
+use std::path::Path;
 use std::time::Instant;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +59,14 @@ impl Tab {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct ConfigFile {
+    pub name: String,
+    pub path: String,
+    pub source: String, // "iCloud" or "Local"
+    pub size_bytes: u64,
+}
+
 pub struct App {
     pub client: MihomoClient,
     pub active_tab: Tab,
@@ -82,6 +91,12 @@ pub struct App {
     // Config Tab Navigation
     pub config_index: usize,
 
+    // Custom YAML Configs Selection
+    pub available_configs: Vec<ConfigFile>,
+    pub selected_config_idx: usize,
+    pub active_config_path: String,
+    pub is_selecting_config: bool,
+
     // Traffic tracking
     pub upload_history: Vec<u64>,
     pub download_history: Vec<u64>,
@@ -94,6 +109,11 @@ pub struct App {
 
 impl App {
     pub fn new(client: MihomoClient) -> Self {
+        let configs_list = find_available_configs();
+        let default_config = configs_list.first().map(|c| c.path.clone()).unwrap_or_else(|| {
+            dirs_local_config() + "/clashVerge.yaml"
+        });
+
         Self {
             client,
             active_tab: Tab::Overview,
@@ -113,6 +133,10 @@ impl App {
             conn_index: 0,
             rule_index: 0,
             config_index: 0,
+            available_configs: configs_list,
+            selected_config_idx: 0,
+            active_config_path: default_config,
+            is_selecting_config: false,
             upload_history: vec![0; 40],
             download_history: vec![0; 40],
             current_up_rate: 0,
@@ -136,6 +160,10 @@ impl App {
         None
     }
 
+    pub fn reload_configs_list(&mut self) {
+        self.available_configs = find_available_configs();
+    }
+
     pub fn get_sorted_groups(&self) -> Vec<String> {
         let mut groups: Vec<String> = self
             .proxies
@@ -151,7 +179,6 @@ impl App {
     }
 
     pub async fn refresh_data(&mut self) {
-        // Fast configs check
         if let Ok(cfg) = self.client.get_configs().await {
             self.is_running = true;
             self.configs = cfg;
@@ -163,10 +190,8 @@ impl App {
             return;
         }
 
-        // Accurate leaf process memory from OS RSS
         self.memory_mb = get_process_memory_mb();
 
-        // Always query connections on Overview & Connections tabs to calculate accurate real-time rate
         if self.active_tab == Tab::Overview || self.active_tab == Tab::Connections {
             if let Ok(conns) = self.client.get_connections().await {
                 let now = Instant::now();
@@ -224,8 +249,81 @@ pub fn format_bytes(bytes: u64) -> String {
     format!("{:.1} {}", b, units[idx])
 }
 
+pub fn find_available_configs() -> Vec<ConfigFile> {
+    let mut list = Vec::new();
+    let mut seen_paths = std::collections::HashSet::new();
+
+    let local_dir = dirs_local_config();
+    let icloud_dir = dirs_icloud_config_dir();
+
+    // 1. Scan Local ~/.config/mihomo
+    if let Ok(entries) = std::fs::read_dir(&local_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if is_yaml_file(&path) {
+                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                    let path_str = path.to_string_lossy().to_string();
+                    if seen_paths.insert(path_str.clone()) {
+                        let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                        list.push(ConfigFile {
+                            name: name.to_string(),
+                            path: path_str,
+                            source: "本地配置 (~/.config/mihomo)".to_string(),
+                            size_bytes: size,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Scan iCloud Config folder
+    if let Ok(entries) = std::fs::read_dir(&icloud_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if is_yaml_file(&path) {
+                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                    let path_str = path.to_string_lossy().to_string();
+                    if seen_paths.insert(path_str.clone()) {
+                        let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                        list.push(ConfigFile {
+                            name: name.to_string(),
+                            path: path_str,
+                            source: "iCloud 同步云盘".to_string(),
+                            size_bytes: size,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    list
+}
+
+fn is_yaml_file(path: &Path) -> bool {
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml")
+    } else {
+        false
+    }
+}
+
+pub fn dirs_local_config() -> String {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/Users/zhao".to_string());
+    format!("{}/.config/mihomo", home)
+}
+
+pub fn dirs_icloud_config_dir() -> String {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/Users/zhao".to_string());
+    format!("{}/Library/Mobile Documents/com~apple~CloudDocs/config", home)
+}
+
+pub fn dirs_icloud_config() -> String {
+    format!("{}/clashVerge.yaml", dirs_icloud_config_dir())
+}
+
 fn get_process_memory_mb() -> f64 {
-    // 1. Exact match on daemon name "mihomo"
     let output = std::process::Command::new("pgrep")
         .args(["-x", "mihomo"])
         .output();
@@ -246,7 +344,6 @@ fn get_process_memory_mb() -> f64 {
         }
     }
 
-    // 2. Fallback: filter for /opt/homebrew/bin/mihomo
     if let Ok(ps_all) = std::process::Command::new("ps")
         .args(["-eo", "rss,command"])
         .output()

@@ -191,4 +191,11 @@ impl MihomoClient {
         let url = format!("{}/rules", self.base_url);
         self.client.get(&url).send().await?.json().await
     }
+
+    pub async fn reload_config(&self, path: &str) -> Result<(), reqwest::Error> {
+        let url = format!("{}/configs?force=true", self.base_url);
+        let payload = serde_json::json!({ "path": path });
+        self.client.put(&url).json(&payload).send().await?;
+        Ok(())
+    }
 }
