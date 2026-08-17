@@ -6,7 +6,7 @@ use api::MihomoClient;
 use app::{dirs_icloud_config, dirs_local_config, find_available_configs, format_bytes, App, Tab};
 use clap::{Parser, Subcommand};
 use crossterm::{
-    event::{self, Event, KeyCode, KeyEventKind},
+    event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
@@ -170,9 +170,14 @@ fn cmd_stop() {
     let _ = std::process::Command::new("networksetup")
         .args(["-setwebproxystate", "Wi-Fi", "off"])
         .output();
-    let _ = std::process::Command::new("sudo")
-        .args(["killall", "mihomo"])
-        .output();
+    
+    // Safely terminate only the exact mihomo core PID, never touch mihomo-tui or shell
+    if let Ok(out) = std::process::Command::new("pgrep").args(["-x", "mihomo"]).output() {
+        let pids = String::from_utf8_lossy(&out.stdout);
+        for pid in pids.split_whitespace() {
+            let _ = std::process::Command::new("sudo").args(["kill", "-9", pid]).output();
+        }
+    }
     println!("🔴 Mihomo 核心已停止");
 }
 
@@ -343,10 +348,20 @@ async fn cmd_mode(client: &MihomoClient, mode: &str) -> Result<(), reqwest::Erro
 
 // ==================== TUI Application Runner ====================
 
+struct TerminalGuard;
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        let _ = disable_raw_mode();
+        let _ = execute!(io::stdout(), LeaveAlternateScreen);
+    }
+}
+
 async fn run_tui(client: MihomoClient) -> Result<(), Box<dyn std::error::Error>> {
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen)?;
+    let _guard = TerminalGuard;
+
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
@@ -367,6 +382,13 @@ async fn run_tui(client: MihomoClient) -> Result<(), Box<dyn std::error::Error>>
         if event::poll(timeout)? {
             if let Event::Key(key) = event::read()? {
                 if key.kind == KeyEventKind::Press {
+                    // Global Exit Hotkeys (Ctrl+C, Ctrl+D)
+                    if (key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c'))
+                        || (key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('d'))
+                    {
+                        break;
+                    }
+
                     if app.is_selecting_config {
                         match key.code {
                             KeyCode::Esc | KeyCode::Char('q') => {
@@ -559,10 +581,6 @@ async fn run_tui(client: MihomoClient) -> Result<(), Box<dyn std::error::Error>>
             }
         }
     }
-
-    disable_raw_mode()?;
-    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
-    terminal.show_cursor()?;
 
     Ok(())
 }
