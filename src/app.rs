@@ -112,9 +112,10 @@ pub struct App {
 impl App {
     pub fn new(client: MihomoClient) -> Self {
         let configs_list = find_available_configs();
-        let default_config = configs_list.first().map(|c| c.path.clone()).unwrap_or_else(|| {
-            dirs_local_config() + "/clashVerge.yaml"
-        });
+        let default_config = configs_list
+            .first()
+            .map(|c| c.path.clone())
+            .unwrap_or_else(|| dirs_local_config() + "/config.yaml");
 
         Self {
             client,
@@ -258,7 +259,6 @@ pub fn find_available_configs() -> Vec<ConfigFile> {
     let mut list = Vec::new();
     let local_dir = dirs_local_config();
 
-    // Scan Local ~/.config/mihomo
     if let Ok(entries) = std::fs::read_dir(&local_dir) {
         for entry in entries.flatten() {
             let path = entry.path();
@@ -281,7 +281,7 @@ pub fn find_available_configs() -> Vec<ConfigFile> {
 }
 
 pub fn import_config_file(raw_source_path: &str) -> Result<(String, String), String> {
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = get_user_home();
     let expanded = if raw_source_path.starts_with('~') {
         raw_source_path.replacen('~', &home, 1)
     } else {
@@ -320,9 +320,68 @@ fn is_yaml_file(path: &Path) -> bool {
     }
 }
 
+pub fn get_user_home() -> String {
+    std::env::var("HOME").unwrap_or_else(|_| {
+        std::env::var("USER")
+            .map(|u| format!("/Users/{}", u))
+            .unwrap_or_else(|_| "/tmp".to_string())
+    })
+}
+
 pub fn dirs_local_config() -> String {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/Users/zhao".to_string());
-    format!("{}/.config/mihomo", home)
+    format!("{}/.config/mihomo", get_user_home())
+}
+
+pub fn find_mihomo_bin() -> String {
+    if let Ok(p) = std::env::var("MIHOMO_BIN") {
+        if Path::new(&p).exists() {
+            return p;
+        }
+    }
+    let candidates = [
+        "/opt/homebrew/bin/mihomo", // Apple Silicon Homebrew
+        "/usr/local/bin/mihomo",    // Intel Mac Homebrew
+        "/usr/bin/mihomo",
+    ];
+    for c in candidates {
+        if Path::new(c).exists() {
+            return c.to_string();
+        }
+    }
+    if let Ok(out) = std::process::Command::new("which").arg("mihomo").output() {
+        let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !p.is_empty() && Path::new(&p).exists() {
+            return p;
+        }
+    }
+    let local_p = format!("{}/.local/bin/mihomo", get_user_home());
+    if Path::new(&local_p).exists() {
+        return local_p;
+    }
+    // Fallback to standard command
+    "mihomo".to_string()
+}
+
+pub fn find_active_network_service() -> String {
+    if let Ok(out) = std::process::Command::new("networksetup").args(["-listallnetworkservices"]).output() {
+        let text = String::from_utf8_lossy(&out.stdout);
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('*') || trimmed.contains("denote") {
+                continue;
+            }
+            if trimmed.eq_ignore_ascii_case("Wi-Fi") {
+                return trimmed.to_string();
+            }
+        }
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() && !trimmed.starts_with('*') && !trimmed.contains("denote") {
+                return trimmed.to_string();
+            }
+        }
+    }
+    "Wi-Fi".to_string()
 }
 
 fn get_process_memory_mb() -> f64 {
@@ -352,7 +411,7 @@ fn get_process_memory_mb() -> f64 {
     {
         let lines = String::from_utf8_lossy(&ps_all.stdout);
         for line in lines.lines() {
-            if line.contains("/opt/homebrew/bin/mihomo") && !line.contains("sudo") {
+            if line.contains("mihomo") && !line.contains("sudo") && !line.contains("mihomo-tui") {
                 if let Some(rss_str) = line.split_whitespace().next() {
                     if let Ok(rss_kb) = rss_str.parse::<f64>() {
                         return rss_kb / 1024.0;

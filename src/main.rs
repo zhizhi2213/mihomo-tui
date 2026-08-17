@@ -4,7 +4,8 @@ mod ui;
 
 use api::MihomoClient;
 use app::{
-    dirs_local_config, find_available_configs, format_bytes, import_config_file, App, Tab,
+    dirs_local_config, find_active_network_service, find_available_configs, find_mihomo_bin,
+    format_bytes, get_user_home, import_config_file, App, Tab,
 };
 use clap::{Parser, Subcommand};
 use crossterm::{
@@ -73,7 +74,7 @@ enum Commands {
     Test,
     /// Switch TUN mode (on, off, or toggle)
     Tun { state: Option<String> },
-    /// Switch macOS Wi-Fi system proxy (on, off, or toggle)
+    /// Switch macOS system proxy (on, off, or toggle)
     Sys { state: Option<String> },
     /// Switch rule mode to RULE
     Rule,
@@ -139,7 +140,7 @@ fn resolve_config_path(custom_path: Option<&str>) -> (String, String) {
 
     if let Some(p) = custom_path {
         let abs_path = if p.starts_with('~') {
-            let home = std::env::var("HOME").unwrap_or_default();
+            let home = get_user_home();
             p.replacen('~', &home, 1)
         } else if Path::new(p).is_relative() {
             std::env::current_dir()
@@ -154,7 +155,7 @@ fn resolve_config_path(custom_path: Option<&str>) -> (String, String) {
         let default_file = if !configs.is_empty() {
             configs[0].path.clone()
         } else {
-            format!("{}/clashVerge.yaml", local_dir)
+            format!("{}/config.yaml", local_dir)
         };
         (local_dir, default_file)
     }
@@ -165,12 +166,15 @@ fn cmd_start(custom_config: Option<&str>) {
 
     if !Path::new(&target_config).exists() {
         eprintln!("❌ 配置文件不存在: {}", target_config);
+        eprintln!("💡 提示: 您可以使用 `mm import <路径>` 导入自定义 YAML 配置文件");
         return;
     }
 
+    let mihomo_bin = find_mihomo_bin();
+
     let _ = std::process::Command::new("sudo")
         .args([
-            "/opt/homebrew/bin/mihomo",
+            &mihomo_bin,
             "-d",
             &local_dir,
             "-f",
@@ -180,11 +184,19 @@ fn cmd_start(custom_config: Option<&str>) {
 
     println!("🟢 Mihomo 核心已启动 (TUN 模式已就绪)");
     println!("📁 当前加载配置: {}", target_config);
+    println!("⚡ 核心二进制路径: {}", mihomo_bin);
 }
 
 fn cmd_stop() {
+    let net_service = find_active_network_service();
     let _ = std::process::Command::new("networksetup")
-        .args(["-setwebproxystate", "Wi-Fi", "off"])
+        .args(["-setwebproxystate", &net_service, "off"])
+        .output();
+    let _ = std::process::Command::new("networksetup")
+        .args(["-setsecurewebproxystate", &net_service, "off"])
+        .output();
+    let _ = std::process::Command::new("networksetup")
+        .args(["-setsocksfirewallproxystate", &net_service, "off"])
         .output();
     
     if let Ok(out) = std::process::Command::new("pgrep").args(["-x", "mihomo"]).output() {
@@ -230,7 +242,7 @@ async fn cmd_select_config(
 ) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(p) = path {
         let abs = if p.starts_with('~') {
-            let home = std::env::var("HOME").unwrap_or_default();
+            let home = get_user_home();
             p.replacen('~', &home, 1)
         } else {
             p.to_string()
@@ -357,30 +369,31 @@ async fn cmd_tun(client: &MihomoClient, state: Option<&str>) -> Result<(), reqwe
 }
 
 fn cmd_sys(state: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
+    let net_service = find_active_network_service();
     let enable = match state {
         Some("on") | Some("true") => true,
         Some("off") | Some("false") => false,
         _ => {
             let out = std::process::Command::new("networksetup")
-                .args(["-getwebproxy", "Wi-Fi"])
+                .args(["-getwebproxy", &net_service])
                 .output()?;
             !String::from_utf8_lossy(&out.stdout).contains("Enabled: Yes")
         }
     };
 
     if enable {
-        std::process::Command::new("networksetup").args(["-setwebproxy", "Wi-Fi", "127.0.0.1", "7890"]).output()?;
-        std::process::Command::new("networksetup").args(["-setsecurewebproxy", "Wi-Fi", "127.0.0.1", "7890"]).output()?;
-        std::process::Command::new("networksetup").args(["-setsocksfirewallproxy", "Wi-Fi", "127.0.0.1", "7891"]).output()?;
-        std::process::Command::new("networksetup").args(["-setwebproxystate", "Wi-Fi", "on"]).output()?;
-        std::process::Command::new("networksetup").args(["-setsecurewebproxystate", "Wi-Fi", "on"]).output()?;
-        std::process::Command::new("networksetup").args(["-setsocksfirewallproxystate", "Wi-Fi", "on"]).output()?;
-        println!("🌐 Wi-Fi 系统代理已开启");
+        std::process::Command::new("networksetup").args(["-setwebproxy", &net_service, "127.0.0.1", "7890"]).output()?;
+        std::process::Command::new("networksetup").args(["-setsecurewebproxy", &net_service, "127.0.0.1", "7890"]).output()?;
+        std::process::Command::new("networksetup").args(["-setsocksfirewallproxy", &net_service, "127.0.0.1", "7891"]).output()?;
+        std::process::Command::new("networksetup").args(["-setwebproxystate", &net_service, "on"]).output()?;
+        std::process::Command::new("networksetup").args(["-setsecurewebproxystate", &net_service, "on"]).output()?;
+        std::process::Command::new("networksetup").args(["-setsocksfirewallproxystate", &net_service, "on"]).output()?;
+        println!("🌐 系统代理已开启 (网卡: {})", net_service);
     } else {
-        std::process::Command::new("networksetup").args(["-setwebproxystate", "Wi-Fi", "off"]).output()?;
-        std::process::Command::new("networksetup").args(["-setsecurewebproxystate", "Wi-Fi", "off"]).output()?;
-        std::process::Command::new("networksetup").args(["-setsocksfirewallproxystate", "Wi-Fi", "off"]).output()?;
-        println!("⚪️ Wi-Fi 系统代理已关闭");
+        std::process::Command::new("networksetup").args(["-setwebproxystate", &net_service, "off"]).output()?;
+        std::process::Command::new("networksetup").args(["-setsecurewebproxystate", &net_service, "off"]).output()?;
+        std::process::Command::new("networksetup").args(["-setsocksfirewallproxystate", &net_service, "off"]).output()?;
+        println!("⚪️ 系统代理已关闭 (网卡: {})", net_service);
     }
     Ok(())
 }
