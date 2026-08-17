@@ -171,6 +171,11 @@ fn cmd_start(custom_config: Option<&str>) {
     }
 
     let mihomo_bin = find_mihomo_bin();
+    if !Path::new(&mihomo_bin).exists() && std::process::Command::new("which").arg(&mihomo_bin).output().map(|o| !o.status.success()).unwrap_or(true) {
+        eprintln!("❌ 未在系统中找到 Mihomo 核心二进制！");
+        eprintln!("💡 请先安装 Mihomo 核心: brew install mihomo");
+        return;
+    }
 
     let _ = std::process::Command::new("sudo")
         .args([
