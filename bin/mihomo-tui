@@ -1,0 +1,569 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Mihomo TUI Dashboard
+A full-screen interactive Terminal UI application for Mihomo (Clash.Meta),
+inspired by MetaCubeXD, lazygit, and btop.
+"""
+
+import sys
+import os
+import json
+import time
+import curses
+import urllib.request
+import urllib.parse
+import subprocess
+import shutil
+import threading
+
+API_BASE = os.environ.get("MIHOMO_API", "http://127.0.0.1:9090")
+DASHBOARD_URL = os.environ.get("MIHOMO_DASHBOARD_URL", "https://metacubex.github.io/metacubexd/#/overview")
+ICLOUD_CONFIG = os.path.expanduser("~/Library/Mobile Documents/com~apple~CloudDocs/config/clashVerge.yaml")
+LOCAL_CONFIG_DIR = os.path.expanduser("~/.config/mihomo")
+LOCAL_CONFIG = os.environ.get("MIHOMO_CONFIG", f"{LOCAL_CONFIG_DIR}/clashVerge.yaml")
+MIHOMO_BIN = os.environ.get("MIHOMO_BIN", "/opt/homebrew/bin/mihomo")
+NET_SERVICE = os.environ.get("MIHOMO_NET_SERVICE", "Wi-Fi")
+
+_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+def api_request(path, method="GET", data=None, timeout=0.4):
+    url = f"{API_BASE}{path}"
+    headers = {"Content-Type": "application/json"}
+    body = json.dumps(data).encode("utf-8") if data is not None else None
+    req = urllib.request.Request(url, data=body, headers=headers, method=method)
+    try:
+        with _opener.open(req, timeout=timeout) as resp:
+            content = resp.read().decode("utf-8")
+            return json.loads(content) if content else {}
+    except Exception:
+        return None
+
+def is_running():
+    v = api_request("/version", timeout=0.2)
+    return v is not None
+
+def get_format_bytes(b):
+    if not b or b <= 0:
+        return "0 B"
+    for unit in ["B", "KB", "MB", "GB", "TB"]:
+        if b < 1024.0:
+            return f"{b:.1f} {unit}"
+        b /= 1024.0
+    return f"{b:.1f} PB"
+
+def get_process_memory_mb():
+    try:
+        pids = subprocess.check_output(["pgrep", "-f", MIHOMO_BIN], stderr=subprocess.DEVNULL).decode().split()
+        if pids:
+            rss_kb = int(subprocess.check_output(["ps", "-o", "rss=", "-p", pids[0]], stderr=subprocess.DEVNULL).decode().strip())
+            return rss_kb / 1024.0
+    except Exception:
+        pass
+    return 0.0
+
+class MihomoTUI:
+    def __init__(self, stdscr):
+        self.stdscr = stdscr
+        self.current_tab = 0  # 0: Overview, 1: Proxies, 2: Connections, 3: Rules, 4: Logs, 5: Config
+        self.tab_names = [
+            "1. 概览 (Overview)",
+            "2. 策略与节点 (Proxies)",
+            "3. 连接管理 (Conns)",
+            "4. 规则列表 (Rules)",
+            "5. 实时日志 (Logs)",
+            "6. 控制设置 (Config)"
+        ]
+        
+        # State caches
+        self.configs = {}
+        self.proxies = {}
+        self.connections = {}
+        self.rules = []
+        self.last_update = 0
+        self.status_msg = ""
+        self.status_time = 0
+        
+        # Selection states
+        self.group_index = 0
+        self.node_index = 0
+        self.conn_index = 0
+        self.rule_index = 0
+        self.config_index = 0
+        
+        # Colors
+        curses.start_color()
+        curses.use_default_colors()
+        curses.init_pair(1, curses.COLOR_CYAN, -1)     # Header / Borders
+        curses.init_pair(2, curses.COLOR_GREEN, -1)    # Success / Active
+        curses.init_pair(3, curses.COLOR_YELLOW, -1)   # Warning / Highlight
+        curses.init_pair(4, curses.COLOR_RED, -1)      # Error / Danger
+        curses.init_pair(5, curses.COLOR_BLUE, -1)     # Info / URLs
+        curses.init_pair(6, curses.COLOR_BLACK, curses.COLOR_CYAN)   # Selected Tab / Row
+        curses.init_pair(7, curses.COLOR_WHITE, curses.COLOR_BLUE)   # Active Selected Node
+        curses.init_pair(8, curses.COLOR_BLACK, curses.COLOR_WHITE)  # Inactive selection
+
+        curses.curs_set(0)
+        self.stdscr.timeout(500) # 500ms refresh loop
+
+    def set_status(self, msg, duration=3):
+        self.status_msg = msg
+        self.status_time = time.time() + duration
+
+    def fetch_data(self):
+        now = time.time()
+        if now - self.last_update >= 0.5:
+            self.configs = api_request("/configs") or {}
+            self.last_update = now
+            if self.current_tab == 1:
+                p = api_request("/proxies") or {}
+                self.proxies = p.get("proxies", {})
+            elif self.current_tab == 2:
+                c = api_request("/connections") or {}
+                self.connections = c
+            elif self.current_tab == 3 and not self.rules:
+                r = api_request("/rules") or {}
+                self.rules = r.get("rules", [])
+
+    def draw_header(self, max_y, max_x):
+        header_text = "  ⚡ MIHOMO METACUBEXD 终端控制台  "
+        self.stdscr.attron(curses.color_pair(1) | curses.A_BOLD)
+        self.stdscr.addstr(0, 0, header_text[:max_x])
+        self.stdscr.attroff(curses.color_pair(1) | curses.A_BOLD)
+        
+        running = is_running()
+        status_text = " [🟢 核心运行中] " if running else " [🔴 核心未运行] "
+        status_color = curses.color_pair(2) if running else curses.color_pair(4)
+        self.stdscr.attron(status_color | curses.A_BOLD)
+        self.stdscr.addstr(0, max_x - len(status_text) - 1, status_text)
+        self.stdscr.attroff(status_color | curses.A_BOLD)
+
+        x_pos = 1
+        for i, name in enumerate(self.tab_names):
+            if i == self.current_tab:
+                attr = curses.color_pair(6) | curses.A_BOLD
+            else:
+                attr = curses.A_DIM
+            tab_str = f" {name} "
+            if x_pos + len(tab_str) < max_x:
+                self.stdscr.addstr(1, x_pos, tab_str, attr)
+                x_pos += len(tab_str) + 1
+        
+        self.stdscr.hline(2, 0, curses.ACS_HLINE, max_x)
+
+    def draw_footer(self, max_y, max_x):
+        self.stdscr.hline(max_y - 2, 0, curses.ACS_HLINE, max_x)
+        
+        if self.status_msg and time.time() < self.status_time:
+            self.stdscr.attron(curses.color_pair(3) | curses.A_BOLD)
+            self.stdscr.addstr(max_y - 1, 2, f"📢 {self.status_msg}"[:max_x - 4])
+            self.stdscr.attroff(curses.color_pair(3) | curses.A_BOLD)
+        else:
+            hint = "[Tab/1-6] 切换页面 | [↑↓/jk] 导航 | [Enter] 确认选择 | [t] 节点测速 | [T] TUN开关 | [r] 重启核心 | [q] 退出"
+            self.stdscr.attron(curses.A_DIM)
+            self.stdscr.addstr(max_y - 1, 2, hint[:max_x - 4])
+            self.stdscr.attroff(curses.A_DIM)
+
+    # ==================== Tab 0: Overview ====================
+    def render_overview(self, max_y, max_x):
+        running = is_running()
+        if not running:
+            self.stdscr.addstr(5, 4, "🔴 Mihomo 核心未在运行", curses.color_pair(4) | curses.A_BOLD)
+            self.stdscr.addstr(7, 4, "按 [6] 进入控制设置页面启动核心。", curses.A_DIM)
+            return
+
+        conns = api_request("/connections") or {}
+        mem_mb = get_process_memory_mb()
+        mode = self.configs.get("mode", "rule").upper()
+        tun = self.configs.get("tun", {})
+        tun_enable = tun.get("enable", False)
+        
+        up_total = get_format_bytes(conns.get("uploadTotal", 0))
+        down_total = get_format_bytes(conns.get("downloadTotal", 0))
+        active_conns = len(conns.get("connections", []))
+        
+        # Box 1: Traffic & Memory
+        self.stdscr.attron(curses.color_pair(1) | curses.A_BOLD)
+        self.stdscr.addstr(4, 3, "┌── 📊 实时流量与系统资源 ──────────────────────────────────────┐")
+        self.stdscr.attroff(curses.color_pair(1) | curses.A_BOLD)
+        
+        self.stdscr.addstr(5, 5, f"• 物理内存占用:  ", curses.A_BOLD)
+        self.stdscr.addstr(5, 21, f"{mem_mb:.1f} MB", curses.color_pair(3) | curses.A_BOLD)
+        
+        self.stdscr.addstr(6, 5, f"• 活跃连接数:    ", curses.A_BOLD)
+        self.stdscr.addstr(6, 21, f"{active_conns} 个连接", curses.color_pair(2) | curses.A_BOLD)
+
+        self.stdscr.addstr(7, 5, f"• 累计上传流量:  ", curses.A_BOLD)
+        self.stdscr.addstr(7, 21, f"{up_total}", curses.color_pair(2))
+
+        self.stdscr.addstr(8, 5, f"• 累计下载流量:  ", curses.A_BOLD)
+        self.stdscr.addstr(8, 21, f"{down_total}", curses.color_pair(1))
+
+        self.stdscr.attron(curses.color_pair(1) | curses.A_BOLD)
+        self.stdscr.addstr(9, 3, "└───────────────────────────────────────────────────────────────┘")
+        self.stdscr.attroff(curses.color_pair(1) | curses.A_BOLD)
+
+        # Box 2: Network Modes & Ports
+        self.stdscr.attron(curses.color_pair(1) | curses.A_BOLD)
+        self.stdscr.addstr(11, 3, "┌── 🛡️ 路由模式与网络端口 ──────────────────────────────────────┐")
+        self.stdscr.attroff(curses.color_pair(1) | curses.A_BOLD)
+
+        self.stdscr.addstr(12, 5, f"• 分流模式:      ", curses.A_BOLD)
+        self.stdscr.addstr(12, 21, f"{mode} (规则分流)", curses.color_pair(2) | curses.A_BOLD)
+
+        self.stdscr.addstr(13, 5, f"• TUN 虚拟网卡:  ", curses.A_BOLD)
+        tun_desc = f"🟢 开启 ({tun.get('device', 'utun')} | {tun.get('stack', 'System')})" if tun_enable else "⚪️ 已关闭"
+        self.stdscr.addstr(13, 21, tun_desc, curses.color_pair(2 if tun_enable else 8) | curses.A_BOLD)
+
+        mixed_port = self.configs.get("mixed-port", 7893)
+        http_port = self.configs.get("port", 7890)
+        self.stdscr.addstr(14, 5, f"• 代理端口:      ", curses.A_BOLD)
+        self.stdscr.addstr(14, 21, f"Mixed: {mixed_port} | HTTP: {http_port} | REST: {API_BASE}", curses.A_DIM)
+
+        self.stdscr.addstr(15, 5, f"• Web 面板地址:  ", curses.A_BOLD)
+        self.stdscr.addstr(15, 21, f"{DASHBOARD_URL}", curses.color_pair(5))
+
+        self.stdscr.attron(curses.color_pair(1) | curses.A_BOLD)
+        self.stdscr.addstr(16, 3, "└───────────────────────────────────────────────────────────────┘")
+        self.stdscr.attroff(curses.color_pair(1) | curses.A_BOLD)
+
+        self.stdscr.addstr(18, 5, "👉 快捷按键: 按 [2] 切换节点 | 按 [3] 查看活跃连接 | 按 [t] 测速 | 按 [T] 开关TUN", curses.color_pair(3))
+
+    # ==================== Tab 1: Proxies ====================
+    def render_proxies(self, max_y, max_x):
+        if not self.proxies:
+            p = api_request("/proxies") or {}
+            self.proxies = p.get("proxies", {})
+        
+        if not self.proxies:
+            self.stdscr.addstr(5, 4, "获取策略组失败或核心未启动", curses.color_pair(4))
+            return
+
+        groups = [k for k, v in self.proxies.items() if v.get("type") in ["Selector", "URLTest", "Fallback"]]
+        if not groups:
+            self.stdscr.addstr(5, 4, "未找到可用策略组", curses.color_pair(3))
+            return
+
+        self.group_index = max(0, min(self.group_index, len(groups) - 1))
+        current_group_name = groups[self.group_index]
+        group_info = self.proxies.get(current_group_name, {})
+        all_nodes = group_info.get("all", [])
+        current_now = group_info.get("now", "")
+
+        split_x = min(35, max_x // 3)
+        
+        self.stdscr.addstr(3, 2, "📁 策略组列表", curses.color_pair(1) | curses.A_BOLD)
+        self.stdscr.addstr(3, split_x + 2, f"🚀 [{current_group_name}] 节点列表 (当前: {current_now})", curses.color_pair(1) | curses.A_BOLD)
+
+        list_height = max_y - 6
+        for i in range(min(len(groups), list_height)):
+            g_name = groups[i]
+            g_now = self.proxies[g_name].get("now", "")
+            display_str = f" {g_name[:split_x - 12]} ({g_now[:6]})"
+            if i == self.group_index:
+                self.stdscr.addstr(4 + i, 2, f"{display_str:<{split_x-3}}", curses.color_pair(6) | curses.A_BOLD)
+            else:
+                self.stdscr.addstr(4 + i, 2, f"{display_str:<{split_x-3}}", curses.A_NORMAL)
+
+        for y in range(3, max_y - 2):
+            self.stdscr.addch(y, split_x, curses.ACS_VLINE, curses.color_pair(1))
+
+        self.node_index = max(0, min(self.node_index, max(0, len(all_nodes) - 1)))
+        
+        start_idx = 0
+        if self.node_index >= list_height:
+            start_idx = self.node_index - list_height + 1
+        
+        for i in range(min(len(all_nodes) - start_idx, list_height)):
+            idx = start_idx + i
+            node_name = all_nodes[idx]
+            node_info = self.proxies.get(node_name, {})
+            history = node_info.get("history", [])
+            delay_str = "未测速"
+            delay_color = curses.color_pair(8)
+            if history:
+                d = history[-1].get("delay", 0)
+                if d > 0:
+                    delay_str = f"{d}ms"
+                    delay_color = curses.color_pair(2) if d < 150 else (curses.color_pair(3) if d < 300 else curses.color_pair(4))
+                else:
+                    delay_str = "超时"
+                    delay_color = curses.color_pair(4)
+
+            is_active = (node_name == current_now)
+            marker = "✓ " if is_active else "  "
+            
+            node_text = f" {marker}{node_name[:max_x - split_x - 20]}"
+            y_pos = 4 + i
+            
+            if idx == self.node_index:
+                attr = curses.color_pair(7) | curses.A_BOLD if is_active else (curses.color_pair(6) | curses.A_BOLD)
+            else:
+                attr = curses.color_pair(2) | curses.A_BOLD if is_active else curses.A_NORMAL
+
+            self.stdscr.addstr(y_pos, split_x + 2, f"{node_text:<{max_x - split_x - 18}}", attr)
+            self.stdscr.addstr(y_pos, max_x - 14, f"[{delay_str:>6}]", delay_color | curses.A_BOLD)
+
+    # ==================== Tab 2: Connections ====================
+    def render_connections(self, max_y, max_x):
+        c = api_request("/connections") or {}
+        conns = c.get("connections", [])
+        
+        self.stdscr.addstr(3, 2, f"🔗 活跃连接 ({len(conns)} 个) | 按 [d] 切断选中连接 | 按 [C] 切断全部连接", curses.color_pair(1) | curses.A_BOLD)
+        
+        if not conns:
+            self.stdscr.addstr(5, 4, "当前无活跃网络连接", curses.A_DIM)
+            return
+
+        list_height = max_y - 6
+        self.conn_index = max(0, min(self.conn_index, len(conns) - 1))
+        
+        start_idx = 0
+        if self.conn_index >= list_height:
+            start_idx = self.conn_index - list_height + 1
+
+        for i in range(min(len(conns) - start_idx, list_height)):
+            idx = start_idx + i
+            conn = conns[idx]
+            cid = conn.get("id", "")
+            meta = conn.get("metadata", {})
+            host = meta.get("host") or meta.get("destinationIP") or "unknown"
+            port = meta.get("destinationPort", "")
+            process = os.path.basename(meta.get("processPath", "")) or meta.get("network", "")
+            rule = conn.get("rule", "")
+            chains = "->".join(conn.get("chains", []))
+            up = get_format_bytes(conn.get("upload", 0))
+            down = get_format_bytes(conn.get("download", 0))
+
+            line = f" {host}:{port}  [{process}|{rule}]  ↑{up} ↓{down} -> {chains}"
+            attr = curses.color_pair(6) | curses.A_BOLD if idx == self.conn_index else curses.A_NORMAL
+            self.stdscr.addstr(4 + i, 2, f"{line[:max_x - 4]:<{max_x - 4}}", attr)
+
+    # ==================== Tab 3: Rules ====================
+    def render_rules(self, max_y, max_x):
+        if not self.rules:
+            r = api_request("/rules") or {}
+            self.rules = r.get("rules", [])
+
+        self.stdscr.addstr(3, 2, f"📜 分流规则列表 ({len(self.rules)} 条)", curses.color_pair(1) | curses.A_BOLD)
+        
+        list_height = max_y - 6
+        self.rule_index = max(0, min(self.rule_index, max(0, len(self.rules) - 1)))
+        
+        start_idx = 0
+        if self.rule_index >= list_height:
+            start_idx = self.rule_index - list_height + 1
+
+        for i in range(min(len(self.rules) - start_idx, list_height)):
+            idx = start_idx + i
+            rule = self.rules[idx]
+            r_type = rule.get("type", "")
+            payload = rule.get("payload", "")
+            proxy = rule.get("proxy", "")
+            line = f" {r_type:14s}  {payload:36s}  ->  {proxy}"
+            attr = curses.color_pair(6) if idx == self.rule_index else curses.A_NORMAL
+            self.stdscr.addstr(4 + i, 2, f"{line[:max_x - 4]:<{max_x - 4}}", attr)
+
+    # ==================== Tab 4: Logs ====================
+    def render_logs(self, max_y, max_x):
+        log_file = "/tmp/mihomo_run.log"
+        self.stdscr.addstr(3, 2, "📑 实时核心运行日志 (/tmp/mihomo_run.log)", curses.color_pair(1) | curses.A_BOLD)
+        if not os.path.exists(log_file):
+            self.stdscr.addstr(5, 4, "暂无日志文件", curses.A_DIM)
+            return
+
+        try:
+            lines = subprocess.check_output(["tail", "-n", str(max_y - 6), log_file], text=True).splitlines()
+            for i, l in enumerate(lines):
+                self.stdscr.addstr(4 + i, 2, l[:max_x - 4], curses.A_DIM)
+        except Exception:
+            pass
+
+    # ==================== Tab 5: Config ====================
+    def render_config(self, max_y, max_x):
+        self.stdscr.addstr(3, 2, "⚙️ 核心设置与快捷控制 [Enter 切换/执行]", curses.color_pair(1) | curses.A_BOLD)
+        
+        tun = self.configs.get("tun", {})
+        tun_enable = tun.get("enable", False)
+
+        items = [
+            f"🛡️  TUN 模式: {'🟢 开启 (全局网卡代理)' if tun_enable else '⚪️ 关闭 (仅普通代理)'}",
+            f"🎯 分流模式: 切换为 规则分流 (RULE)",
+            f"🌍 分流模式: 切换为 全局代理 (GLOBAL)",
+            f"⚡ 分流模式: 切换为 全局直连 (DIRECT)",
+            f"🌐 macOS 系统代理开关 ({NET_SERVICE})",
+            f"🔄 同步配置并重启核心 (Restart)",
+            f"🔴 停止 Mihomo 核心 (Stop)" if is_running() else f"🟢 启动 Mihomo 核心 (Start)",
+            f"🧹 一键切断并清空所有活跃网络连接 (Flush)",
+            f"🌐 打开 Web 控制面板 (MetaCubeXD)",
+        ]
+
+        self.config_index = max(0, min(self.config_index, len(items) - 1))
+        for i, item in enumerate(items):
+            attr = curses.color_pair(6) | curses.A_BOLD if i == self.config_index else curses.A_NORMAL
+            self.stdscr.addstr(5 + i * 2, 4, f"  {item}  ", attr)
+
+    # ==================== Main Loop ====================
+    def run(self):
+        while True:
+            self.fetch_data()
+            self.stdscr.erase()
+            max_y, max_x = self.stdscr.getmaxyx()
+
+            if max_y < 12 or max_x < 50:
+                self.stdscr.addstr(0, 0, "终端窗口过小，请放大窗口使用。")
+                self.stdscr.refresh()
+                time.sleep(0.5)
+                continue
+
+            self.draw_header(max_y, max_x)
+
+            if self.current_tab == 0:
+                self.render_overview(max_y, max_x)
+            elif self.current_tab == 1:
+                self.render_proxies(max_y, max_x)
+            elif self.current_tab == 2:
+                self.render_connections(max_y, max_x)
+            elif self.current_tab == 3:
+                self.render_rules(max_y, max_x)
+            elif self.current_tab == 4:
+                self.render_logs(max_y, max_x)
+            elif self.current_tab == 5:
+                self.render_config(max_y, max_x)
+
+            self.draw_footer(max_y, max_x)
+            self.stdscr.refresh()
+
+            try:
+                ch = self.stdscr.getch()
+            except Exception:
+                continue
+
+            if ch == -1:
+                continue
+            elif ch in [ord('q'), ord('Q'), 27]: # q or ESC
+                break
+            elif ch == ord('\t'): # Tab switch tab
+                self.current_tab = (self.current_tab + 1) % len(self.tab_names)
+            elif ch in [ord('1'), ord('2'), ord('3'), ord('4'), ord('5'), ord('6')]:
+                self.current_tab = ch - ord('1')
+            elif ch in [curses.KEY_UP, ord('k')]:
+                if self.current_tab == 1:
+                    self.node_index = max(0, self.node_index - 1)
+                elif self.current_tab == 2:
+                    self.conn_index = max(0, self.conn_index - 1)
+                elif self.current_tab == 3:
+                    self.rule_index = max(0, self.rule_index - 1)
+                elif self.current_tab == 5:
+                    self.config_index = max(0, self.config_index - 1)
+            elif ch in [curses.KEY_DOWN, ord('j')]:
+                if self.current_tab == 1:
+                    self.node_index += 1
+                elif self.current_tab == 2:
+                    self.conn_index += 1
+                elif self.current_tab == 3:
+                    self.rule_index += 1
+                elif self.current_tab == 5:
+                    self.config_index += 1
+            elif ch in [curses.KEY_LEFT, ord('h')]:
+                if self.current_tab == 1:
+                    self.group_index = max(0, self.group_index - 1)
+                    self.node_index = 0
+            elif ch in [curses.KEY_RIGHT, ord('l')]:
+                if self.current_tab == 1:
+                    self.group_index += 1
+                    self.node_index = 0
+            elif ch in [10, 13, curses.KEY_ENTER]: # Enter
+                if self.current_tab == 1:
+                    groups = [k for k, v in self.proxies.items() if v.get("type") in ["Selector", "URLTest", "Fallback"]]
+                    if groups and self.group_index < len(groups):
+                        g_name = groups[self.group_index]
+                        all_nodes = self.proxies[g_name].get("all", [])
+                        if all_nodes and self.node_index < len(all_nodes):
+                            target_node = all_nodes[self.node_index]
+                            encoded_g = urllib.parse.quote(g_name)
+                            api_request(f"/proxies/{encoded_g}", method="PUT", data={"name": target_node})
+                            self.set_status(f"已切换 [{g_name}] -> {target_node}")
+                            self.proxies = {}
+                elif self.current_tab == 5:
+                    if self.config_index == 0:
+                        tun_now = self.configs.get("tun", {}).get("enable", False)
+                        api_request("/configs", method="PATCH", data={"tun": {"enable": not tun_now}})
+                        self.set_status(f"TUN 模式已{'开启' if not tun_now else '关闭'}")
+                    elif self.config_index == 1:
+                        api_request("/configs", method="PATCH", data={"mode": "rule"})
+                        self.set_status("分流模式已切换为: RULE")
+                    elif self.config_index == 2:
+                        api_request("/configs", method="PATCH", data={"mode": "global"})
+                        self.set_status("分流模式已切换为: GLOBAL")
+                    elif self.config_index == 3:
+                        api_request("/configs", method="PATCH", data={"mode": "direct"})
+                        self.set_status("分流模式已切换为: DIRECT")
+                    elif self.config_index == 4:
+                        try:
+                            out = subprocess.check_output(["networksetup", "-getwebproxy", NET_SERVICE], text=True)
+                            en = "Enabled: Yes" in out
+                            new_st = "off" if en else "on"
+                            subprocess.run(["networksetup", f"-setwebproxystate", NET_SERVICE, new_st])
+                            self.set_status(f"系统代理已{'开启' if new_st == 'on' else '关闭'}")
+                        except Exception:
+                            pass
+                    elif self.config_index == 5:
+                        self.set_status("正在重启核心...")
+                        subprocess.run(["sudo", "killall", "mihomo"], stderr=subprocess.DEVNULL)
+                        time.sleep(0.5)
+                        if os.path.exists(ICLOUD_CONFIG):
+                            shutil.copy2(ICLOUD_CONFIG, LOCAL_CONFIG)
+                        subprocess.Popen(["sudo", MIHOMO_BIN, "-d", LOCAL_CONFIG_DIR, "-f", LOCAL_CONFIG],
+                                         stdout=open("/tmp/mihomo_run.log", "w"), stderr=subprocess.STDOUT, start_new_session=True)
+                        self.set_status("核心已重启并同步配置")
+                    elif self.config_index == 6:
+                        if is_running():
+                            subprocess.run(["sudo", "killall", "mihomo"])
+                            self.set_status("核心已停止")
+                        else:
+                            subprocess.Popen(["sudo", MIHOMO_BIN, "-d", LOCAL_CONFIG_DIR, "-f", LOCAL_CONFIG],
+                                             stdout=open("/tmp/mihomo_run.log", "w"), stderr=subprocess.STDOUT, start_new_session=True)
+                            self.set_status("核心已启动")
+                    elif self.config_index == 7:
+                        api_request("/connections", method="DELETE")
+                        self.set_status("已清空所有活跃网络连接")
+                    elif self.config_index == 8:
+                        subprocess.run(["open", DASHBOARD_URL])
+                        self.set_status("已在浏览器中打开 Web 面板")
+            elif ch in [ord('t'), ord('T')]:
+                if ch == ord('T'):
+                    tun_now = self.configs.get("tun", {}).get("enable", False)
+                    api_request("/configs", method="PATCH", data={"tun": {"enable": not tun_now}})
+                    self.set_status(f"TUN 模式已{'开启' if not tun_now else '关闭'}")
+                else:
+                    groups = [k for k, v in self.proxies.items() if v.get("type") in ["Selector", "URLTest", "Fallback"]]
+                    if groups and self.group_index < len(groups):
+                        g_name = groups[self.group_index]
+                        self.set_status(f"正在对策略组 [{g_name}] 测速...")
+                        threading.Thread(target=lambda: api_request(f"/group/{urllib.parse.quote(g_name)}/delay?url=http://www.gstatic.com/generate_204&timeout=3000", timeout=5)).start()
+            elif ch in [ord('d'), ord('D')]:
+                if self.current_tab == 2:
+                    conns = self.connections.get("connections", [])
+                    if conns and self.conn_index < len(conns):
+                        cid = conns[self.conn_index].get("id", "")
+                        api_request(f"/connections/{cid}", method="DELETE")
+                        self.set_status(f"已切断连接: {cid}")
+            elif ch == ord('C'):
+                api_request("/connections", method="DELETE")
+                self.set_status("已切断所有活跃连接")
+            elif ch in [ord('r'), ord('R')]:
+                self.set_status("正在重启核心...")
+                subprocess.run(["sudo", "killall", "mihomo"], stderr=subprocess.DEVNULL)
+                time.sleep(0.5)
+                if os.path.exists(ICLOUD_CONFIG):
+                    shutil.copy2(ICLOUD_CONFIG, LOCAL_CONFIG)
+                subprocess.Popen(["sudo", MIHOMO_BIN, "-d", LOCAL_CONFIG_DIR, "-f", LOCAL_CONFIG],
+                                 stdout=open("/tmp/mihomo_run.log", "w"), stderr=subprocess.STDOUT, start_new_session=True)
+                self.set_status("核心已重启并同步配置")
+
+def start_tui():
+    curses.wrapper(lambda stdscr: MihomoTUI(stdscr).run())
+
+if __name__ == "__main__":
+    start_tui()
