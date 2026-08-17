@@ -161,38 +161,55 @@ fn resolve_config_path(custom_path: Option<&str>) -> (String, String) {
     }
 }
 
-fn cmd_start(custom_config: Option<&str>) {
+pub fn spawn_core(custom_config: Option<&str>) -> Result<String, String> {
     let (local_dir, target_config) = resolve_config_path(custom_config);
 
     if !Path::new(&target_config).exists() {
-        eprintln!("❌ 配置文件不存在: {}", target_config);
-        eprintln!("💡 提示: 您可以使用 `mm import <路径>` 导入自定义 YAML 配置文件");
-        return;
+        return Err(format!("配置文件不存在: {}", target_config));
     }
 
     let mihomo_bin = find_mihomo_bin();
-    if !Path::new(&mihomo_bin).exists() && std::process::Command::new("which").arg(&mihomo_bin).output().map(|o| !o.status.success()).unwrap_or(true) {
-        eprintln!("❌ 未在系统中找到 Mihomo 核心二进制！");
-        eprintln!("💡 请先安装 Mihomo 核心: brew install mihomo");
-        return;
+    if !Path::new(&mihomo_bin).exists()
+        && std::process::Command::new("which")
+            .arg(&mihomo_bin)
+            .output()
+            .map(|o| !o.status.success())
+            .unwrap_or(true)
+    {
+        return Err("未在系统中找到 Mihomo 核心二进制，请先执行 `brew install mihomo`".to_string());
     }
 
-    let _ = std::process::Command::new("sudo")
-        .args([
-            &mihomo_bin,
-            "-d",
-            &local_dir,
-            "-f",
-            &target_config,
-        ])
-        .spawn();
+    let log_file = std::fs::File::create("/tmp/mihomo_run.log").ok();
+    let log_err = log_file.as_ref().and_then(|f| f.try_clone().ok());
 
-    println!("🟢 Mihomo 核心已启动 (TUN 模式已就绪)");
-    println!("📁 当前加载配置: {}", target_config);
-    println!("⚡ 核心二进制路径: {}", mihomo_bin);
+    let mut cmd = std::process::Command::new("sudo");
+    cmd.args([
+        &mihomo_bin,
+        "-d",
+        &local_dir,
+        "-f",
+        &target_config,
+    ]);
+
+    if let Some(f) = log_file {
+        cmd.stdout(f);
+    } else {
+        cmd.stdout(std::process::Stdio::null());
+    }
+
+    if let Some(f) = log_err {
+        cmd.stderr(f);
+    } else {
+        cmd.stderr(std::process::Stdio::null());
+    }
+
+    match cmd.spawn() {
+        Ok(_) => Ok(target_config),
+        Err(e) => Err(format!("启动失败: {}", e)),
+    }
 }
 
-fn cmd_stop() {
+pub fn stop_core() {
     let net_service = find_active_network_service();
     let _ = std::process::Command::new("networksetup")
         .args(["-setwebproxystate", &net_service, "off"])
@@ -203,18 +220,33 @@ fn cmd_stop() {
     let _ = std::process::Command::new("networksetup")
         .args(["-setsocksfirewallproxystate", &net_service, "off"])
         .output();
-    
+
     if let Ok(out) = std::process::Command::new("pgrep").args(["-x", "mihomo"]).output() {
         let pids = String::from_utf8_lossy(&out.stdout);
         for pid in pids.split_whitespace() {
             let _ = std::process::Command::new("sudo").args(["kill", "-9", pid]).output();
         }
     }
+}
+
+fn cmd_start(custom_config: Option<&str>) {
+    match spawn_core(custom_config) {
+        Ok(target) => {
+            println!("🟢 Mihomo 核心已启动 (TUN 模式已就绪)");
+            println!("📁 当前加载配置: {}", target);
+            println!("⚡ 核心二进制路径: {}", find_mihomo_bin());
+        }
+        Err(e) => eprintln!("❌ {}", e),
+    }
+}
+
+fn cmd_stop() {
+    stop_core();
     println!("🔴 Mihomo 核心已停止");
 }
 
 fn cmd_restart(custom_config: Option<&str>) {
-    cmd_stop();
+    stop_core();
     std::thread::sleep(Duration::from_millis(800));
     cmd_start(custom_config);
     println!("🔄 Mihomo 核心已重启");
@@ -548,11 +580,18 @@ async fn run_tui(client: MihomoClient) -> Result<(), Box<dyn std::error::Error>>
                     if !app.is_running && app.show_startup_prompt && !app.is_selecting_config && !app.is_importing_config {
                         match key.code {
                             KeyCode::Enter | KeyCode::Char('s') => {
-                                cmd_start(Some(&app.active_config_path));
-                                app.show_startup_prompt = false;
-                                app.set_status("🟢 Mihomo 核心已启动".to_string());
-                                tokio::time::sleep(Duration::from_millis(500)).await;
-                                app.refresh_data().await;
+                                match spawn_core(Some(&app.active_config_path)) {
+                                    Ok(_) => {
+                                        app.show_startup_prompt = false;
+                                        app.set_status("🟢 Mihomo 核心已启动".to_string());
+                                        tokio::time::sleep(Duration::from_millis(600)).await;
+                                        app.refresh_data().await;
+                                        let _ = terminal.clear();
+                                    }
+                                    Err(e) => {
+                                        app.set_status(format!("❌ {}", e));
+                                    }
+                                }
                             }
                             KeyCode::Char('c') => {
                                 app.reload_configs_list();
@@ -573,10 +612,17 @@ async fn run_tui(client: MihomoClient) -> Result<(), Box<dyn std::error::Error>>
                         KeyCode::Char('q') | KeyCode::Esc => break,
                         KeyCode::Char('s') => {
                             if !app.is_running {
-                                cmd_start(Some(&app.active_config_path));
-                                app.set_status("🟢 Mihomo 核心已启动".to_string());
-                                tokio::time::sleep(Duration::from_millis(500)).await;
-                                app.refresh_data().await;
+                                match spawn_core(Some(&app.active_config_path)) {
+                                    Ok(_) => {
+                                        app.set_status("🟢 Mihomo 核心已启动".to_string());
+                                        tokio::time::sleep(Duration::from_millis(600)).await;
+                                        app.refresh_data().await;
+                                        let _ = terminal.clear();
+                                    }
+                                    Err(e) => {
+                                        app.set_status(format!("❌ {}", e));
+                                    }
+                                }
                             }
                         }
                         KeyCode::Tab => {
@@ -672,16 +718,26 @@ async fn run_tui(client: MihomoClient) -> Result<(), Box<dyn std::error::Error>>
                                     app.set_status("系统代理状态已切换".to_string());
                                 }
                                 7 => {
-                                    cmd_restart(Some(&app.active_config_path));
+                                    stop_core();
+                                    tokio::time::sleep(Duration::from_millis(600)).await;
+                                    let _ = spawn_core(Some(&app.active_config_path));
                                     app.set_status("核心已重启并加载配置".to_string());
+                                    tokio::time::sleep(Duration::from_millis(600)).await;
+                                    app.refresh_data().await;
+                                    let _ = terminal.clear();
                                 }
                                 8 => {
                                     if app.is_running {
-                                        cmd_stop();
+                                        stop_core();
                                         app.set_status("核心已停止".to_string());
+                                        app.is_running = false;
+                                        let _ = terminal.clear();
                                     } else {
-                                        cmd_start(Some(&app.active_config_path));
+                                        let _ = spawn_core(Some(&app.active_config_path));
                                         app.set_status("核心已启动".to_string());
+                                        tokio::time::sleep(Duration::from_millis(600)).await;
+                                        app.refresh_data().await;
+                                        let _ = terminal.clear();
                                     }
                                 }
                                 9 => {
@@ -732,8 +788,13 @@ async fn run_tui(client: MihomoClient) -> Result<(), Box<dyn std::error::Error>>
                             app.set_status("已清空所有网络连接".to_string());
                         }
                         KeyCode::Char('r') => {
-                            cmd_restart(Some(&app.active_config_path));
+                            stop_core();
+                            tokio::time::sleep(Duration::from_millis(600)).await;
+                            let _ = spawn_core(Some(&app.active_config_path));
                             app.set_status("核心已重启并加载配置".to_string());
+                            tokio::time::sleep(Duration::from_millis(600)).await;
+                            app.refresh_data().await;
+                            let _ = terminal.clear();
                         }
                         _ => {}
                     }
