@@ -97,6 +97,7 @@ pub struct App {
     pub is_selecting_config: bool,
     pub is_importing_config: bool,
     pub import_input_buffer: String,
+    pub show_startup_prompt: bool,
 
     // Traffic tracking
     pub upload_history: Vec<u64>,
@@ -140,6 +141,7 @@ impl App {
             is_selecting_config: false,
             is_importing_config: false,
             import_input_buffer: String::new(),
+            show_startup_prompt: true,
             upload_history: vec![0; 40],
             download_history: vec![0; 40],
             current_up_rate: 0,

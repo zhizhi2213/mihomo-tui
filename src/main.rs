@@ -526,9 +526,41 @@ async fn run_tui(client: MihomoClient) -> Result<(), Box<dyn std::error::Error>>
                         continue;
                     }
 
-                    // 3. Normal dashboard key navigation
+                    // 3. Startup Prompt when core is not running
+                    if !app.is_running && app.show_startup_prompt && !app.is_selecting_config && !app.is_importing_config {
+                        match key.code {
+                            KeyCode::Enter | KeyCode::Char('s') => {
+                                cmd_start(Some(&app.active_config_path));
+                                app.show_startup_prompt = false;
+                                app.set_status("🟢 Mihomo 核心已启动".to_string());
+                                tokio::time::sleep(Duration::from_millis(500)).await;
+                                app.refresh_data().await;
+                            }
+                            KeyCode::Char('c') => {
+                                app.reload_configs_list();
+                                app.is_selecting_config = true;
+                            }
+                            KeyCode::Char('a') => {
+                                app.is_importing_config = true;
+                                app.import_input_buffer.clear();
+                            }
+                            KeyCode::Char('q') | KeyCode::Esc => break,
+                            _ => {}
+                        }
+                        continue;
+                    }
+
+                    // 4. Normal dashboard key navigation
                     match key.code {
                         KeyCode::Char('q') | KeyCode::Esc => break,
+                        KeyCode::Char('s') => {
+                            if !app.is_running {
+                                cmd_start(Some(&app.active_config_path));
+                                app.set_status("🟢 Mihomo 核心已启动".to_string());
+                                tokio::time::sleep(Duration::from_millis(500)).await;
+                                app.refresh_data().await;
+                            }
+                        }
                         KeyCode::Tab => {
                             let next = (app.active_tab.index() + 1) % 6;
                             app.active_tab = Tab::from_index(next);

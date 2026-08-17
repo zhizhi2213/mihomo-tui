@@ -37,6 +37,8 @@ pub fn draw_ui(f: &mut Frame, app: &App) {
         draw_import_modal(f, app);
     } else if app.is_selecting_config {
         draw_config_modal(f, app);
+    } else if !app.is_running && app.show_startup_prompt {
+        draw_startup_modal(f, app);
     }
 }
 
@@ -778,6 +780,67 @@ fn draw_import_modal(f: &mut Frame, app: &App) {
             .border_type(BorderType::Double)
             .title(" ➕ 导入/添加自定义 YAML 配置 ")
             .border_style(Style::default().fg(Color::Green)),
+    );
+
+    f.render_widget(p, area);
+}
+
+fn draw_startup_modal(f: &mut Frame, app: &App) {
+    let area = centered_rect(60, 45, f.area());
+    f.render_widget(Clear, area);
+
+    let active_cfg_name = std::path::Path::new(&app.active_config_path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("clashVerge.yaml");
+
+    let text = vec![
+        Line::from(Span::styled(
+            "🔴 检测到 Mihomo 代理核心当前未在运行",
+            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+        )),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("当前指定配置: ", Style::default().fg(Color::DarkGray)),
+            Span::styled(
+                format!("📁 {}", active_cfg_name),
+                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled(
+                " [ 🟢 按 Enter 或 s 立即启动核心 ] ",
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(Color::Green)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("• 按 ", Style::default().fg(Color::DarkGray)),
+            Span::styled("c", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
+            Span::styled(" 键: 选择其他 YAML 配置文件启动", Style::default().fg(Color::DarkGray)),
+        ]),
+        Line::from(vec![
+            Span::styled("• 按 ", Style::default().fg(Color::DarkGray)),
+            Span::styled("a", Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)),
+            Span::styled(" 键: 导入新的本地 YAML 配置文件", Style::default().fg(Color::DarkGray)),
+        ]),
+        Line::from(vec![
+            Span::styled("• 按 ", Style::default().fg(Color::DarkGray)),
+            Span::styled("q / ESC", Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)),
+            Span::styled(" 键: 退出控制台", Style::default().fg(Color::DarkGray)),
+        ]),
+    ];
+
+    let p = Paragraph::new(text).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Double)
+            .title(" ⚡ 核心启动引导 ")
+            .border_style(Style::default().fg(Color::Cyan)),
     );
 
     f.render_widget(p, area);
