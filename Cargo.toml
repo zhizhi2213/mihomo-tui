@@ -1,0 +1,20 @@
+[package]
+name = "mihomo-tui"
+version = "0.1.0"
+edition = "2021"
+authors = ["Zhao"]
+description = "A modern, beautiful, and blazing-fast Terminal UI Dashboard for Mihomo (Clash.Meta) built with Ratatui & Rust"
+license = "MIT"
+repository = "https://github.com/zhizhi2213/mihomo-tui"
+
+[dependencies]
+ratatui = "0.29"
+crossterm = { version = "0.28", features = ["event-stream"] }
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+clap = { version = "4.5", features = ["derive", "env"] }
+futures = "0.3"
+urlencoding = "2.1"
+sysinfo = "0.32"
