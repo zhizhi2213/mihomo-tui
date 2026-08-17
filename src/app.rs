@@ -4,57 +4,20 @@ use std::path::Path;
 use std::time::Instant;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tab {
-    Overview,
-    Proxies,
+pub enum RightTab {
+    Nodes,
     Connections,
     Rules,
     Logs,
-    Config,
 }
 
-impl Tab {
-    pub fn all() -> &'static [Tab] {
-        &[
-            Tab::Overview,
-            Tab::Proxies,
-            Tab::Connections,
-            Tab::Rules,
-            Tab::Logs,
-            Tab::Config,
-        ]
-    }
-
+impl RightTab {
     pub fn title(&self) -> &'static str {
         match self {
-            Tab::Overview => "1. 概览 (Overview)",
-            Tab::Proxies => "2. 策略与节点 (Proxies)",
-            Tab::Connections => "3. 连接管理 (Conns)",
-            Tab::Rules => "4. 规则列表 (Rules)",
-            Tab::Logs => "5. 实时日志 (Logs)",
-            Tab::Config => "6. 控制设置 (Config)",
-        }
-    }
-
-    pub fn index(&self) -> usize {
-        match self {
-            Tab::Overview => 0,
-            Tab::Proxies => 1,
-            Tab::Connections => 2,
-            Tab::Rules => 3,
-            Tab::Logs => 4,
-            Tab::Config => 5,
-        }
-    }
-
-    pub fn from_index(idx: usize) -> Self {
-        match idx % 6 {
-            0 => Tab::Overview,
-            1 => Tab::Proxies,
-            2 => Tab::Connections,
-            3 => Tab::Rules,
-            4 => Tab::Logs,
-            _ => Tab::Config,
+            RightTab::Nodes => "4 🚀 节点与测速 (Nodes)",
+            RightTab::Connections => "5 🔗 活跃连接 (Conns)",
+            RightTab::Rules => "6 📜 分流规则 (Rules)",
+            RightTab::Logs => "7 📑 运行日志 (Logs)",
         }
     }
 }
@@ -68,7 +31,6 @@ pub struct ConfigFile {
 
 pub struct App {
     pub client: MihomoClient,
-    pub active_tab: Tab,
     pub is_running: bool,
     pub configs: Configs,
     pub proxies: HashMap<String, ProxyItem>,
@@ -77,20 +39,18 @@ pub struct App {
     pub memory_mb: f64,
     pub status_message: Option<(String, Instant)>,
 
-    // Proxies Tab Navigation
+    // Lazygit-Style Focus Navigation (1 = Status, 2 = Groups, 3 = Config, 4 = Right Main Panel)
+    pub focused_panel: usize,
+    pub right_tab: RightTab,
+
+    // Indices within panels
     pub group_index: usize,
     pub node_index: usize,
-
-    // Connections Tab Navigation
     pub conn_index: usize,
-
-    // Rules Tab Navigation
     pub rule_index: usize,
-
-    // Config Tab Navigation
     pub config_index: usize,
 
-    // Custom YAML Configs Selection & Import
+    // Modals
     pub available_configs: Vec<ConfigFile>,
     pub selected_config_idx: usize,
     pub active_config_path: String,
@@ -98,6 +58,7 @@ pub struct App {
     pub is_importing_config: bool,
     pub import_input_buffer: String,
     pub show_startup_prompt: bool,
+    pub show_help_modal: bool,
 
     // Traffic tracking
     pub upload_history: Vec<u64>,
@@ -119,7 +80,6 @@ impl App {
 
         Self {
             client,
-            active_tab: Tab::Overview,
             is_running: false,
             configs: Configs::default(),
             proxies: HashMap::new(),
@@ -131,6 +91,8 @@ impl App {
             rules: Vec::new(),
             memory_mb: 0.0,
             status_message: None,
+            focused_panel: 2, // Default focus on Proxy Groups
+            right_tab: RightTab::Nodes,
             group_index: 0,
             node_index: 0,
             conn_index: 0,
@@ -143,6 +105,7 @@ impl App {
             is_importing_config: false,
             import_input_buffer: String::new(),
             show_startup_prompt: true,
+            show_help_modal: false,
             upload_history: vec![0; 40],
             download_history: vec![0; 40],
             current_up_rate: 0,
@@ -198,45 +161,39 @@ impl App {
 
         self.memory_mb = get_process_memory_mb();
 
-        if self.active_tab == Tab::Overview || self.active_tab == Tab::Connections {
-            if let Ok(conns) = self.client.get_connections().await {
-                let now = Instant::now();
-                let elapsed = now.duration_since(self.last_tick).as_secs_f64();
-                if elapsed >= 0.3 {
-                    if self.prev_upload_total > 0 && conns.upload_total >= self.prev_upload_total {
-                        let up_diff = ((conns.upload_total - self.prev_upload_total) as f64 / elapsed) as u64;
-                        self.current_up_rate = up_diff;
-                        self.upload_history.remove(0);
-                        self.upload_history.push(up_diff);
-                    }
-                    if self.prev_download_total > 0 && conns.download_total >= self.prev_download_total {
-                        let down_diff = ((conns.download_total - self.prev_download_total) as f64 / elapsed) as u64;
-                        self.current_down_rate = down_diff;
-                        self.download_history.remove(0);
-                        self.download_history.push(down_diff);
-                    }
-                    self.prev_upload_total = conns.upload_total;
-                    self.prev_download_total = conns.download_total;
-                    self.last_tick = now;
+        // Always query connections for live rate
+        if let Ok(conns) = self.client.get_connections().await {
+            let now = Instant::now();
+            let elapsed = now.duration_since(self.last_tick).as_secs_f64();
+            if elapsed >= 0.3 {
+                if self.prev_upload_total > 0 && conns.upload_total >= self.prev_upload_total {
+                    let up_diff = ((conns.upload_total - self.prev_upload_total) as f64 / elapsed) as u64;
+                    self.current_up_rate = up_diff;
+                    self.upload_history.remove(0);
+                    self.upload_history.push(up_diff);
                 }
-                self.connections = conns;
+                if self.prev_download_total > 0 && conns.download_total >= self.prev_download_total {
+                    let down_diff = ((conns.download_total - self.prev_download_total) as f64 / elapsed) as u64;
+                    self.current_down_rate = down_diff;
+                    self.download_history.remove(0);
+                    self.download_history.push(down_diff);
+                }
+                self.prev_upload_total = conns.upload_total;
+                self.prev_download_total = conns.download_total;
+                self.last_tick = now;
             }
+            self.connections = conns;
         }
 
-        match self.active_tab {
-            Tab::Proxies => {
-                if let Ok(resp) = self.client.get_proxies().await {
-                    self.proxies = resp.proxies;
-                }
+        // Periodically refresh proxies and rules
+        if let Ok(resp) = self.client.get_proxies().await {
+            self.proxies = resp.proxies;
+        }
+
+        if self.rules.is_empty() {
+            if let Ok(resp) = self.client.get_rules().await {
+                self.rules = resp.rules;
             }
-            Tab::Rules => {
-                if self.rules.is_empty() {
-                    if let Ok(resp) = self.client.get_rules().await {
-                        self.rules = resp.rules;
-                    }
-                }
-            }
-            _ => {}
         }
     }
 }
@@ -358,7 +315,6 @@ pub fn find_mihomo_bin() -> String {
     if Path::new(&local_p).exists() {
         return local_p;
     }
-    // Fallback to standard command
     "mihomo".to_string()
 }
 

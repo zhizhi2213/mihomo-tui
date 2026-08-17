@@ -5,7 +5,7 @@ mod ui;
 use api::MihomoClient;
 use app::{
     dirs_local_config, find_active_network_service, find_available_configs, find_mihomo_bin,
-    format_bytes, get_user_home, import_config_file, App, Tab,
+    format_bytes, get_user_home, import_config_file, App, RightTab,
 };
 use clap::{Parser, Subcommand};
 use crossterm::{
@@ -462,7 +462,7 @@ async fn run_tui(client: MihomoClient) -> Result<(), Box<dyn std::error::Error>>
 
     let mut app = App::new(client);
 
-    let tick_rate = Duration::from_millis(400);
+    let tick_rate = Duration::from_millis(300);
     let mut last_tick = std::time::Instant::now();
 
     loop {
@@ -482,6 +482,17 @@ async fn run_tui(client: MihomoClient) -> Result<(), Box<dyn std::error::Error>>
                         || (key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('d'))
                     {
                         break;
+                    }
+
+                    // 0. Help Modal Handler
+                    if app.show_help_modal {
+                        match key.code {
+                            KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') | KeyCode::Enter | KeyCode::Char(' ') => {
+                                app.show_help_modal = false;
+                            }
+                            _ => {}
+                        }
+                        continue;
                     }
 
                     // 1. Text input modal for importing new config
@@ -607,87 +618,138 @@ async fn run_tui(client: MihomoClient) -> Result<(), Box<dyn std::error::Error>>
                         continue;
                     }
 
-                    // 4. Normal dashboard key navigation
+                    // 4. Global Hotkeys
                     match key.code {
                         KeyCode::Char('q') | KeyCode::Esc => break,
-                        KeyCode::Char('s') => {
-                            if !app.is_running {
-                                match spawn_core(Some(&app.active_config_path)) {
-                                    Ok(_) => {
-                                        app.set_status("🟢 Mihomo 核心已启动".to_string());
-                                        tokio::time::sleep(Duration::from_millis(600)).await;
-                                        app.refresh_data().await;
-                                        let _ = terminal.clear();
-                                    }
-                                    Err(e) => {
-                                        app.set_status(format!("❌ {}", e));
-                                    }
-                                }
+                        KeyCode::Char('?') => {
+                            app.show_help_modal = true;
+                            continue;
+                        }
+                        // Lazygit Style Panel Focusing
+                        KeyCode::Char('1') => app.focused_panel = 1,
+                        KeyCode::Char('2') => app.focused_panel = 2,
+                        KeyCode::Char('3') => app.focused_panel = 3,
+                        KeyCode::Char('4') => {
+                            app.focused_panel = 4;
+                            app.right_tab = RightTab::Nodes;
+                        }
+                        KeyCode::Char('5') => {
+                            app.focused_panel = 4;
+                            app.right_tab = RightTab::Connections;
+                        }
+                        KeyCode::Char('6') => {
+                            app.focused_panel = 4;
+                            app.right_tab = RightTab::Rules;
+                        }
+                        KeyCode::Char('7') => {
+                            app.focused_panel = 4;
+                            app.right_tab = RightTab::Logs;
+                        }
+
+                        // Cycle focus between left and right
+                        KeyCode::Tab => {
+                            if app.focused_panel < 4 {
+                                app.focused_panel = 4;
+                            } else {
+                                app.focused_panel = 2;
                             }
                         }
-                        KeyCode::Tab => {
-                            let next = (app.active_tab.index() + 1) % 6;
-                            app.active_tab = Tab::from_index(next);
+                        KeyCode::Left | KeyCode::Char('h') => {
+                            if app.focused_panel == 4 {
+                                app.focused_panel = 2;
+                            }
                         }
-                        KeyCode::Char('1') => app.active_tab = Tab::Overview,
-                        KeyCode::Char('2') => app.active_tab = Tab::Proxies,
-                        KeyCode::Char('3') => app.active_tab = Tab::Connections,
-                        KeyCode::Char('4') => app.active_tab = Tab::Rules,
-                        KeyCode::Char('5') => app.active_tab = Tab::Logs,
-                        KeyCode::Char('6') => app.active_tab = Tab::Config,
+                        KeyCode::Right | KeyCode::Char('l') => {
+                            if app.focused_panel < 4 {
+                                app.focused_panel = 4;
+                            }
+                        }
 
+                        // Switch configs & add
                         KeyCode::Char('c') => {
                             app.reload_configs_list();
                             app.is_selecting_config = true;
                         }
-
                         KeyCode::Char('a') => {
                             app.is_importing_config = true;
                             app.import_input_buffer.clear();
                         }
 
-                        KeyCode::Up | KeyCode::Char('k') => match app.active_tab {
-                            Tab::Proxies => app.node_index = app.node_index.saturating_sub(1),
-                            Tab::Connections => app.conn_index = app.conn_index.saturating_sub(1),
-                            Tab::Rules => app.rule_index = app.rule_index.saturating_sub(1),
-                            Tab::Config => app.config_index = app.config_index.saturating_sub(1),
-                            _ => {}
-                        },
-                        KeyCode::Down | KeyCode::Char('j') => match app.active_tab {
-                            Tab::Proxies => app.node_index = app.node_index.saturating_add(1),
-                            Tab::Connections => app.conn_index = app.conn_index.saturating_add(1),
-                            Tab::Rules => app.rule_index = app.rule_index.saturating_add(1),
-                            Tab::Config => app.config_index = app.config_index.saturating_add(1),
-                            _ => {}
-                        },
-                        KeyCode::Left | KeyCode::Char('h') => {
-                            if app.active_tab == Tab::Proxies {
+                        // List Cursor Movements (j / k / Up / Down)
+                        KeyCode::Up | KeyCode::Char('k') => match app.focused_panel {
+                            2 => {
                                 app.group_index = app.group_index.saturating_sub(1);
                                 app.node_index = 0;
                             }
-                        }
-                        KeyCode::Right | KeyCode::Char('l') => {
-                            if app.active_tab == Tab::Proxies {
-                                app.group_index = app.group_index.saturating_add(1);
-                                app.node_index = 0;
+                            3 => {
+                                app.config_index = app.config_index.saturating_sub(1);
                             }
-                        }
-                        KeyCode::Enter => match app.active_tab {
-                            Tab::Proxies => {
-                                let groups = app.get_sorted_groups();
-                                if let Some(g_name) = groups.get(app.group_index) {
-                                    if let Some(nodes) = app.proxies.get(g_name).and_then(|g| g.all.as_ref()) {
-                                        if let Some(target) = nodes.get(app.node_index) {
-                                            let _ = app.client.set_proxy(g_name, target).await;
-                                            app.set_status(format!("已切换 [{}] -> {}", g_name, target));
-                                            if let Ok(resp) = app.client.get_proxies().await {
-                                                app.proxies = resp.proxies;
+                            4 => match app.right_tab {
+                                RightTab::Nodes => app.node_index = app.node_index.saturating_sub(1),
+                                RightTab::Connections => app.conn_index = app.conn_index.saturating_sub(1),
+                                RightTab::Rules => app.rule_index = app.rule_index.saturating_sub(1),
+                                _ => {}
+                            },
+                            _ => {}
+                        },
+                        KeyCode::Down | KeyCode::Char('j') => match app.focused_panel {
+                            2 => {
+                                let total = app.get_sorted_groups().len();
+                                if total > 0 && app.group_index + 1 < total {
+                                    app.group_index += 1;
+                                    app.node_index = 0;
+                                }
+                            }
+                            3 => {
+                                if app.config_index < 8 {
+                                    app.config_index += 1;
+                                }
+                            }
+                            4 => match app.right_tab {
+                                RightTab::Nodes => {
+                                    let groups = app.get_sorted_groups();
+                                    if let Some(g_name) = groups.get(app.group_index) {
+                                        if let Some(nodes) = app.proxies.get(g_name).and_then(|g| g.all.as_ref()) {
+                                            if app.node_index + 1 < nodes.len() {
+                                                app.node_index += 1;
+                                            }
+                                        }
+                                    }
+                                }
+                                RightTab::Connections => {
+                                    if app.conn_index + 1 < app.connections.connections.len() {
+                                        app.conn_index += 1;
+                                    }
+                                }
+                                RightTab::Rules => {
+                                    if app.rule_index + 1 < app.rules.len() {
+                                        app.rule_index += 1;
+                                    }
+                                }
+                                _ => {}
+                            },
+                            _ => {}
+                        },
+
+                        // Space or Enter action (Lazygit Style)
+                        KeyCode::Enter | KeyCode::Char(' ') => match app.focused_panel {
+                            2 | 4 => {
+                                if app.right_tab == RightTab::Nodes || app.focused_panel == 2 {
+                                    let groups = app.get_sorted_groups();
+                                    if let Some(g_name) = groups.get(app.group_index) {
+                                        if let Some(nodes) = app.proxies.get(g_name).and_then(|g| g.all.as_ref()) {
+                                            if let Some(target) = nodes.get(app.node_index) {
+                                                let _ = app.client.set_proxy(g_name, target).await;
+                                                app.set_status(format!("已切换 [{}] -> {}", g_name, target));
+                                                if let Ok(resp) = app.client.get_proxies().await {
+                                                    app.proxies = resp.proxies;
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
-                            Tab::Config => match app.config_index {
+                            3 => match app.config_index {
                                 0 => {
                                     app.reload_configs_list();
                                     app.is_selecting_config = true;
@@ -714,10 +776,6 @@ async fn run_tui(client: MihomoClient) -> Result<(), Box<dyn std::error::Error>>
                                     app.set_status("分流模式已切换为: DIRECT".to_string());
                                 }
                                 6 => {
-                                    let _ = cmd_sys(None);
-                                    app.set_status("系统代理状态已切换".to_string());
-                                }
-                                7 => {
                                     stop_core();
                                     tokio::time::sleep(Duration::from_millis(600)).await;
                                     let _ = spawn_core(Some(&app.active_config_path));
@@ -726,7 +784,7 @@ async fn run_tui(client: MihomoClient) -> Result<(), Box<dyn std::error::Error>>
                                     app.refresh_data().await;
                                     let _ = terminal.clear();
                                 }
-                                8 => {
+                                7 => {
                                     if app.is_running {
                                         stop_core();
                                         app.set_status("核心已停止".to_string());
@@ -740,42 +798,40 @@ async fn run_tui(client: MihomoClient) -> Result<(), Box<dyn std::error::Error>>
                                         let _ = terminal.clear();
                                     }
                                 }
-                                9 => {
+                                8 => {
                                     let _ = app.client.close_all_connections().await;
                                     app.set_status("已清空所有活跃网络连接".to_string());
-                                }
-                                10 => {
-                                    let _ = std::process::Command::new("open")
-                                        .arg("https://metacubex.github.io/metacubexd/#/overview")
-                                        .spawn();
-                                    app.set_status("已在浏览器中打开 Web 面板".to_string());
                                 }
                                 _ => {}
                             },
                             _ => {}
                         },
+
+                        // Ping / Test Delay
                         KeyCode::Char('t') => {
-                            if app.active_tab == Tab::Proxies {
-                                let groups = app.get_sorted_groups();
-                                if let Some(g_name) = groups.get(app.group_index) {
-                                    app.set_status(format!("正在测速 [{}] 策略组...", g_name));
-                                    let client_clone = app.client.clone();
-                                    let g_clone = g_name.clone();
-                                    tokio::spawn(async move {
-                                        let _ = client_clone
-                                            .test_group_delay(&g_clone, "http://www.gstatic.com/generate_204", 3000)
-                                            .await;
-                                    });
-                                }
+                            let groups = app.get_sorted_groups();
+                            if let Some(g_name) = groups.get(app.group_index) {
+                                app.set_status(format!("正在测速 [{}] 策略组...", g_name));
+                                let client_clone = app.client.clone();
+                                let g_clone = g_name.clone();
+                                tokio::spawn(async move {
+                                    let _ = client_clone
+                                        .test_group_delay(&g_clone, "http://www.gstatic.com/generate_204", 3000)
+                                        .await;
+                                });
                             }
                         }
+
+                        // Toggle TUN
                         KeyCode::Char('T') => {
                             let tun_now = app.configs.tun.as_ref().and_then(|t| t.enable).unwrap_or(false);
                             let _ = app.client.patch_configs(serde_json::json!({ "tun": { "enable": !tun_now } })).await;
                             app.set_status(format!("TUN 模式已 {}", if !tun_now { "开启" } else { "关闭" }));
                         }
+
+                        // Disconnect single
                         KeyCode::Char('d') => {
-                            if app.active_tab == Tab::Connections {
+                            if app.right_tab == RightTab::Connections {
                                 if let Some(c) = app.connections.connections.get(app.conn_index) {
                                     let cid = c.id.clone();
                                     let _ = app.client.close_connection(&cid).await;
@@ -783,10 +839,14 @@ async fn run_tui(client: MihomoClient) -> Result<(), Box<dyn std::error::Error>>
                                 }
                             }
                         }
+
+                        // Disconnect all
                         KeyCode::Char('C') => {
                             let _ = app.client.close_all_connections().await;
                             app.set_status("已清空所有网络连接".to_string());
                         }
+
+                        // Restart Core
                         KeyCode::Char('r') => {
                             stop_core();
                             tokio::time::sleep(Duration::from_millis(600)).await;
@@ -796,6 +856,24 @@ async fn run_tui(client: MihomoClient) -> Result<(), Box<dyn std::error::Error>>
                             app.refresh_data().await;
                             let _ = terminal.clear();
                         }
+
+                        // Start Core
+                        KeyCode::Char('s') => {
+                            if !app.is_running {
+                                match spawn_core(Some(&app.active_config_path)) {
+                                    Ok(_) => {
+                                        app.set_status("🟢 Mihomo 核心已启动".to_string());
+                                        tokio::time::sleep(Duration::from_millis(600)).await;
+                                        app.refresh_data().await;
+                                        let _ = terminal.clear();
+                                    }
+                                    Err(e) => {
+                                        app.set_status(format!("❌ {}", e));
+                                    }
+                                }
+                            }
+                        }
+
                         _ => {}
                     }
                 }
