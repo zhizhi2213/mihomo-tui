@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -e
 
-echo "🦀 正在编译并安装 Mihomo TUI..."
+echo "🦀 正在编译并安装 Mihomo TUI (Lazygit Style)..."
 
 # 1. 检查 Rust / Cargo 环境
 if ! command -v cargo &> /dev/null; then
@@ -13,8 +13,9 @@ fi
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INSTALL_DIR="$HOME/.local/bin"
+SCRIPTS_DIR="$HOME/Scripts"
 
-mkdir -p "$INSTALL_DIR" "$HOME/.config/mihomo"
+mkdir -p "$INSTALL_DIR" "$SCRIPTS_DIR" "$HOME/.config/mihomo"
 
 # 2. 检查并自动安装 Mihomo (Clash.Meta) 核心
 if ! command -v mihomo &> /dev/null && [ ! -f "/opt/homebrew/bin/mihomo" ] && [ ! -f "/usr/local/bin/mihomo" ] && [ ! -f "$INSTALL_DIR/mihomo" ]; then
@@ -24,7 +25,6 @@ if ! command -v mihomo &> /dev/null && [ ! -f "/opt/homebrew/bin/mihomo" ] && [ 
         brew install mihomo || true
     fi
 
-    # 如果通过 brew 未能成功安装，直接从 GitHub Releases 下载匹配架构的预编译二进制
     if ! command -v mihomo &> /dev/null && [ ! -f "/opt/homebrew/bin/mihomo" ] && [ ! -f "/usr/local/bin/mihomo" ] && [ ! -f "$INSTALL_DIR/mihomo" ]; then
         ARCH="$(uname -m)"
         if [ "$ARCH" = "arm64" ]; then
@@ -44,8 +44,6 @@ if ! command -v mihomo &> /dev/null && [ ! -f "/opt/homebrew/bin/mihomo" ] && [ 
             chmod +x "$INSTALL_DIR/mihomo"
             rm -f "/tmp/mihomo"
             echo "✅ 已自动下载并安装 Mihomo 核心至: $INSTALL_DIR/mihomo"
-        else
-            echo "⚠️ 自动下载核心失败，您可以手动安装: brew install mihomo"
         fi
     fi
 else
@@ -55,11 +53,20 @@ fi
 # 3. 编译 Release 二进制
 cargo build --release --manifest-path "$REPO_DIR/Cargo.toml"
 
-# 4. 安装二进制到 ~/.local/bin
+# 4. 同时安装到 ~/.local/bin 与 ~/Scripts，并直接提供 mm 命令
 cp -f "$REPO_DIR/target/release/mihomo-tui" "$INSTALL_DIR/mihomo-tui"
-chmod +x "$INSTALL_DIR/mihomo-tui"
+cp -f "$REPO_DIR/target/release/mihomo-tui" "$INSTALL_DIR/mm"
+cp -f "$REPO_DIR/target/release/mihomo-tui" "$SCRIPTS_DIR/mihomo-tui"
+cp -f "$REPO_DIR/target/release/mihomo-tui" "$SCRIPTS_DIR/mm"
 
-echo "✅ 二进制程序已成功安装至: $INSTALL_DIR/mihomo-tui"
+chmod +x "$INSTALL_DIR/mihomo-tui" "$INSTALL_DIR/mm" "$SCRIPTS_DIR/mihomo-tui" "$SCRIPTS_DIR/mm"
+
+# 清理旧的 python 脚本
+rm -f "$SCRIPTS_DIR/mihomo-tui.py" "$SCRIPTS_DIR/mihomo-cli.py" "$SCRIPTS_DIR/toggle-mihomo.sh"
+
+echo "✅ 二进制程序与 'mm' 命令已覆盖更新至:"
+echo "   • $INSTALL_DIR/mihomo-tui & $INSTALL_DIR/mm"
+echo "   • $SCRIPTS_DIR/mihomo-tui & $SCRIPTS_DIR/mm"
 
 # 5. 配置环境变量与快捷别名 (~/.zshrc 或 ~/.bashrc)
 SHELL_RC="$HOME/.zshrc"
@@ -75,16 +82,13 @@ if [ -f "$SHELL_RC" ]; then
 
     # 配置 alias mm
     if ! grep -q 'alias mm="mihomo-tui"' "$SHELL_RC"; then
-        # 清理可能存在的旧别名
         sed -i '' '/alias mm=/d' "$SHELL_RC" 2>/dev/null || true
         echo "" >> "$SHELL_RC"
         echo '# Mihomo TUI 控制台快捷别名' >> "$SHELL_RC"
         echo 'alias mm="mihomo-tui"' >> "$SHELL_RC"
-        echo "✅ 快捷别名 'mm' 已配置到 $SHELL_RC"
     fi
 fi
 
 echo ""
-echo "🎉 安装完成！"
-echo "👉 请运行 'source $SHELL_RC' 或重启终端。"
-echo "👉 然后在终端输入 'mm' 即可立即使用！"
+echo "🎉 安装与部署完成！"
+echo "👉 现在输入 'mm' 即可直接启动全新的 Lazygit 风格 Dashboard！"
