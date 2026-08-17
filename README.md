@@ -9,7 +9,7 @@
 ![License](https://img.shields.io/badge/License-MIT-green?style=for-the-badge)
 
 **基于 [Ratatui](https://github.com/ratatui/ratatui) 与 Rust 构建的 Mihomo (Clash.Meta) 现代化终端全屏 Dashboard & CLI 工具。**  
-*极高颜值 · 毫秒级原生渲染 · 仿 MetaCubeXD 布局 · 实时流量图表 · 单一静态二进制 · 内存占用仅 ~2MB*
+*极高颜值 · 毫秒级原生渲染 · 仿 MetaCubeXD 布局 · 实时流量图表 · 单一独立二进制 · 零脚本依赖 · 内存占用仅 ~2MB*
 
 </div>
 
