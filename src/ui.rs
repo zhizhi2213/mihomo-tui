@@ -160,15 +160,15 @@ fn draw_overview(f: &mut Frame, app: &App, area: Rect) {
         .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
         .split(chunks[0]);
 
-    let up_rate = app.upload_history.last().copied().unwrap_or(0);
-    let down_rate = app.download_history.last().copied().unwrap_or(0);
+    let up_rate = app.current_up_rate;
+    let down_rate = app.current_down_rate;
 
     let up_sparkline = Sparkline::default()
         .block(
             Block::default()
                 .borders(Borders::ALL)
                 .border_type(BorderType::Rounded)
-                .title(format!(" ⬆ 上传速率 ({}/s) ", format_bytes(up_rate)))
+                .title(format!(" ⬆ 实时上传 ({}/s) ", format_bytes(up_rate)))
                 .border_style(Style::default().fg(Color::Green)),
         )
         .data(&app.upload_history)
@@ -180,7 +180,7 @@ fn draw_overview(f: &mut Frame, app: &App, area: Rect) {
             Block::default()
                 .borders(Borders::ALL)
                 .border_type(BorderType::Rounded)
-                .title(format!(" ⬇ 下载速率 ({}/s) ", format_bytes(down_rate)))
+                .title(format!(" ⬇ 实时下载 ({}/s) ", format_bytes(down_rate)))
                 .border_style(Style::default().fg(Color::Cyan)),
         )
         .data(&app.download_history)

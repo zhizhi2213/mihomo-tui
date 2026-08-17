@@ -85,6 +85,8 @@ pub struct App {
     // Traffic tracking
     pub upload_history: Vec<u64>,
     pub download_history: Vec<u64>,
+    pub current_up_rate: u64,
+    pub current_down_rate: u64,
     pub prev_upload_total: u64,
     pub prev_download_total: u64,
     pub last_tick: Instant,
@@ -113,6 +115,8 @@ impl App {
             config_index: 0,
             upload_history: vec![0; 40],
             download_history: vec![0; 40],
+            current_up_rate: 0,
+            current_down_rate: 0,
             prev_upload_total: 0,
             prev_download_total: 0,
             last_tick: Instant::now(),
@@ -159,33 +163,36 @@ impl App {
             return;
         }
 
-        // Memory from system
+        // Accurate leaf process memory from OS RSS
         self.memory_mb = get_process_memory_mb();
 
-        // Active tab specific data
-        match self.active_tab {
-            Tab::Overview | Tab::Connections => {
-                if let Ok(conns) = self.client.get_connections().await {
-                    let now = Instant::now();
-                    let elapsed = now.duration_since(self.last_tick).as_secs_f64();
-                    if elapsed >= 0.5 {
-                        if self.prev_upload_total > 0 && conns.upload_total >= self.prev_upload_total {
-                            let up_diff = ((conns.upload_total - self.prev_upload_total) as f64 / elapsed) as u64;
-                            self.upload_history.remove(0);
-                            self.upload_history.push(up_diff);
-                        }
-                        if self.prev_download_total > 0 && conns.download_total >= self.prev_download_total {
-                            let down_diff = ((conns.download_total - self.prev_download_total) as f64 / elapsed) as u64;
-                            self.download_history.remove(0);
-                            self.download_history.push(down_diff);
-                        }
-                        self.prev_upload_total = conns.upload_total;
-                        self.prev_download_total = conns.download_total;
-                        self.last_tick = now;
+        // Always query connections on Overview & Connections tabs to calculate accurate real-time rate
+        if self.active_tab == Tab::Overview || self.active_tab == Tab::Connections {
+            if let Ok(conns) = self.client.get_connections().await {
+                let now = Instant::now();
+                let elapsed = now.duration_since(self.last_tick).as_secs_f64();
+                if elapsed >= 0.3 {
+                    if self.prev_upload_total > 0 && conns.upload_total >= self.prev_upload_total {
+                        let up_diff = ((conns.upload_total - self.prev_upload_total) as f64 / elapsed) as u64;
+                        self.current_up_rate = up_diff;
+                        self.upload_history.remove(0);
+                        self.upload_history.push(up_diff);
                     }
-                    self.connections = conns;
+                    if self.prev_download_total > 0 && conns.download_total >= self.prev_download_total {
+                        let down_diff = ((conns.download_total - self.prev_download_total) as f64 / elapsed) as u64;
+                        self.current_down_rate = down_diff;
+                        self.download_history.remove(0);
+                        self.download_history.push(down_diff);
+                    }
+                    self.prev_upload_total = conns.upload_total;
+                    self.prev_download_total = conns.download_total;
+                    self.last_tick = now;
                 }
+                self.connections = conns;
             }
+        }
+
+        match self.active_tab {
             Tab::Proxies => {
                 if let Ok(resp) = self.client.get_proxies().await {
                     self.proxies = resp.proxies;
@@ -218,23 +225,43 @@ pub fn format_bytes(bytes: u64) -> String {
 }
 
 fn get_process_memory_mb() -> f64 {
+    // 1. Exact match on daemon name "mihomo"
     let output = std::process::Command::new("pgrep")
-        .arg("-f")
-        .arg("mihomo")
+        .args(["-x", "mihomo"])
         .output();
     if let Ok(out) = output {
         let pids = String::from_utf8_lossy(&out.stdout);
-        if let Some(pid) = pids.split_whitespace().next() {
+        for pid in pids.split_whitespace() {
             if let Ok(ps_out) = std::process::Command::new("ps")
                 .args(["-o", "rss=", "-p", pid])
                 .output()
             {
                 let rss_str = String::from_utf8_lossy(&ps_out.stdout);
                 if let Ok(rss_kb) = rss_str.trim().parse::<f64>() {
-                    return rss_kb / 1024.0;
+                    if rss_kb > 1024.0 {
+                        return rss_kb / 1024.0;
+                    }
                 }
             }
         }
     }
+
+    // 2. Fallback: filter for /opt/homebrew/bin/mihomo
+    if let Ok(ps_all) = std::process::Command::new("ps")
+        .args(["-eo", "rss,command"])
+        .output()
+    {
+        let lines = String::from_utf8_lossy(&ps_all.stdout);
+        for line in lines.lines() {
+            if line.contains("/opt/homebrew/bin/mihomo") && !line.contains("sudo") {
+                if let Some(rss_str) = line.split_whitespace().next() {
+                    if let Ok(rss_kb) = rss_str.parse::<f64>() {
+                        return rss_kb / 1024.0;
+                    }
+                }
+            }
+        }
+    }
+
     0.0
 }
