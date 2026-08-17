@@ -100,15 +100,17 @@ mm
 # 或 mihomo-tui
 
 # 核心启停与指定配置
-mm start                          # 启动核心 (默认配置)
-mm start -c ~/my-config.yaml     # 启动核心并加载指定自定义 YAML 配置
+mm start                          # 启动核心 (加载默认配置)
+mm start -c ~/Downloads/node.yaml # 启动核心并加载指定自定义 YAML 配置
 mm stop                           # 停止核心
 mm restart                        # 重启核心
-mm restart -c ~/my-config.yaml   # 重启核心并加载指定配置
+mm restart -c ~/Downloads/node.yaml # 重启核心并加载指定配置
 
-# 配置文件管理与热重载
-mm config                         # 交互式选择已扫描到的 YAML 配置并热重载
-mm config /path/to/custom.yaml   # 直接指定并热重载某个 YAML 配置文件
+# 配置文件管理与导入
+mm config                         # 交互式选择 ~/.config/mihomo 下的本地配置并热重载
+mm config /path/to/custom.yaml   # 直接指定并热重载某个外部 YAML 配置文件
+mm import /path/to/new.yaml      # 导入外部 YAML 配置文件至 ~/.config/mihomo 并立即热重载生效
+mm add /path/to/new.yaml         # mm import 的别名指令
 
 # 节点与网络控制
 mm test          # 批量节点测速

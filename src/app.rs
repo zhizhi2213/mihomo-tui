@@ -63,7 +63,6 @@ impl Tab {
 pub struct ConfigFile {
     pub name: String,
     pub path: String,
-    pub source: String, // "iCloud" or "Local"
     pub size_bytes: u64,
 }
 
@@ -91,11 +90,13 @@ pub struct App {
     // Config Tab Navigation
     pub config_index: usize,
 
-    // Custom YAML Configs Selection
+    // Custom YAML Configs Selection & Import
     pub available_configs: Vec<ConfigFile>,
     pub selected_config_idx: usize,
     pub active_config_path: String,
     pub is_selecting_config: bool,
+    pub is_importing_config: bool,
+    pub import_input_buffer: String,
 
     // Traffic tracking
     pub upload_history: Vec<u64>,
@@ -137,6 +138,8 @@ impl App {
             selected_config_idx: 0,
             active_config_path: default_config,
             is_selecting_config: false,
+            is_importing_config: false,
+            import_input_buffer: String::new(),
             upload_history: vec![0; 40],
             download_history: vec![0; 40],
             current_up_rate: 0,
@@ -251,54 +254,60 @@ pub fn format_bytes(bytes: u64) -> String {
 
 pub fn find_available_configs() -> Vec<ConfigFile> {
     let mut list = Vec::new();
-    let mut seen_paths = std::collections::HashSet::new();
-
     let local_dir = dirs_local_config();
-    let icloud_dir = dirs_icloud_config_dir();
 
-    // 1. Scan Local ~/.config/mihomo
+    // Scan Local ~/.config/mihomo
     if let Ok(entries) = std::fs::read_dir(&local_dir) {
         for entry in entries.flatten() {
             let path = entry.path();
             if is_yaml_file(&path) {
                 if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
                     let path_str = path.to_string_lossy().to_string();
-                    if seen_paths.insert(path_str.clone()) {
-                        let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-                        list.push(ConfigFile {
-                            name: name.to_string(),
-                            path: path_str,
-                            source: "本地配置 (~/.config/mihomo)".to_string(),
-                            size_bytes: size,
-                        });
-                    }
+                    let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                    list.push(ConfigFile {
+                        name: name.to_string(),
+                        path: path_str,
+                        size_bytes: size,
+                    });
                 }
             }
         }
     }
 
-    // 2. Scan iCloud Config folder
-    if let Ok(entries) = std::fs::read_dir(&icloud_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if is_yaml_file(&path) {
-                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                    let path_str = path.to_string_lossy().to_string();
-                    if seen_paths.insert(path_str.clone()) {
-                        let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-                        list.push(ConfigFile {
-                            name: name.to_string(),
-                            path: path_str,
-                            source: "iCloud 同步云盘".to_string(),
-                            size_bytes: size,
-                        });
-                    }
-                }
-            }
-        }
-    }
-
+    list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     list
+}
+
+pub fn import_config_file(raw_source_path: &str) -> Result<(String, String), String> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let expanded = if raw_source_path.starts_with('~') {
+        raw_source_path.replacen('~', &home, 1)
+    } else {
+        raw_source_path.to_string()
+    };
+
+    let src = Path::new(&expanded);
+    if !src.exists() {
+        return Err(format!("源文件不存在: {}", expanded));
+    }
+    if !is_yaml_file(src) {
+        return Err("文件必须是 .yaml 或 .yml 格式".to_string());
+    }
+
+    let file_name = src
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("无效的文件名")?;
+
+    let dest_dir = dirs_local_config();
+    let _ = std::fs::create_dir_all(&dest_dir);
+    let dest_path = format!("{}/{}", dest_dir, file_name);
+
+    if let Err(e) = std::fs::copy(src, &dest_path) {
+        return Err(format!("复制文件失败: {}", e));
+    }
+
+    Ok((file_name.to_string(), dest_path))
 }
 
 fn is_yaml_file(path: &Path) -> bool {
@@ -312,15 +321,6 @@ fn is_yaml_file(path: &Path) -> bool {
 pub fn dirs_local_config() -> String {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/Users/zhao".to_string());
     format!("{}/.config/mihomo", home)
-}
-
-pub fn dirs_icloud_config_dir() -> String {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/Users/zhao".to_string());
-    format!("{}/Library/Mobile Documents/com~apple~CloudDocs/config", home)
-}
-
-pub fn dirs_icloud_config() -> String {
-    format!("{}/clashVerge.yaml", dirs_icloud_config_dir())
 }
 
 fn get_process_memory_mb() -> f64 {

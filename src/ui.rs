@@ -33,7 +33,9 @@ pub fn draw_ui(f: &mut Frame, app: &App) {
 
     draw_footer(f, app, chunks[2]);
 
-    if app.is_selecting_config {
+    if app.is_importing_config {
+        draw_import_modal(f, app);
+    } else if app.is_selecting_config {
         draw_config_modal(f, app);
     }
 }
@@ -106,11 +108,13 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
             Span::styled("[↑↓/jk]", Style::default().fg(Color::Cyan)),
             Span::raw(" 导航 | "),
             Span::styled("[Enter]", Style::default().fg(Color::Cyan)),
-            Span::raw(" 确认选择 | "),
+            Span::raw(" 确认 | "),
             Span::styled("[c]", Style::default().fg(Color::Yellow)),
             Span::raw(" 切换配置 | "),
+            Span::styled("[a]", Style::default().fg(Color::Green)),
+            Span::raw(" 导入配置 | "),
             Span::styled("[t]", Style::default().fg(Color::Yellow)),
-            Span::raw(" 节点测速 | "),
+            Span::raw(" 测速 | "),
             Span::styled("[T]", Style::default().fg(Color::Yellow)),
             Span::raw(" TUN开关 | "),
             Span::styled("[r]", Style::default().fg(Color::Magenta)),
@@ -634,6 +638,7 @@ fn draw_config(f: &mut Frame, app: &App, area: Rect) {
 
     let items = vec![
         format!("📁 切换/热重载 YAML 配置文件 (当前: {})", active_cfg_name),
+        "➕ 导入/添加新的本地 YAML 配置文件".to_string(),
         format!(
             "🛡️  TUN 模式: {}",
             if tun_enable {
@@ -646,7 +651,7 @@ fn draw_config(f: &mut Frame, app: &App, area: Rect) {
         "🌍 分流模式: 切换为 全局代理 (GLOBAL)".to_string(),
         "⚡ 分流模式: 切换为 全局直连 (DIRECT)".to_string(),
         "🌐 macOS Wi-Fi 系统代理开关".to_string(),
-        "🔄 同步配置并重启核心 (Restart)".to_string(),
+        "🔄 重启核心 (Restart)".to_string(),
         if app.is_running {
             "🔴 停止 Mihomo 核心 (Stop)".to_string()
         } else {
@@ -684,10 +689,10 @@ fn draw_config(f: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_config_modal(f: &mut Frame, app: &App) {
-    let area = centered_rect(65, 60, f.area());
+    let area = centered_rect(60, 50, f.area());
     f.render_widget(Clear, area);
 
-    let items: Vec<ListItem> = app
+    let mut items: Vec<ListItem> = app
         .available_configs
         .iter()
         .enumerate()
@@ -701,11 +706,10 @@ fn draw_config_modal(f: &mut Frame, app: &App) {
                     Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
-                    format!("{:<20}", c.name),
+                    format!("{:<28}", c.name),
                     Style::default().add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(format!("[{:>7}]  ", size_str), Style::default().fg(Color::DarkGray)),
-                Span::styled(format!("({})", c.source), Style::default().fg(Color::Cyan)),
+                Span::styled(format!("[{:>7}]", size_str), Style::default().fg(Color::DarkGray)),
             ]);
 
             let style = if i == app.selected_config_idx {
@@ -723,15 +727,60 @@ fn draw_config_modal(f: &mut Frame, app: &App) {
         })
         .collect();
 
+    // Option to add new YAML
+    let add_idx = app.available_configs.len();
+    let add_style = if app.selected_config_idx == add_idx {
+        Style::default().fg(Color::Black).bg(Color::Green).add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(Color::Green)
+    };
+    items.push(ListItem::new(" ➕ [导入/添加新的 YAML 配置文件... (或按 a 键)]").style(add_style));
+
     let list = List::new(items).block(
         Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Double)
-            .title(" 📁 选择自定义 YAML 配置文件 [Enter 热重载 / ESC 取消] ")
+            .title(" 📁 本地 YAML 配置文件列表 (~/.config/mihomo) [Enter选择 / a添加 / ESC取消] ")
             .border_style(Style::default().fg(Color::Yellow)),
     );
 
     f.render_widget(list, area);
+}
+
+fn draw_import_modal(f: &mut Frame, app: &App) {
+    let area = centered_rect(65, 25, f.area());
+    f.render_widget(Clear, area);
+
+    let text = vec![
+        Line::from("请输入或粘贴本地 YAML 配置文件的完整路径:"),
+        Line::from(Span::styled(
+            "例如: ~/Downloads/config.yaml 或 /Users/xxx/my_clash.yaml",
+            Style::default().fg(Color::DarkGray),
+        )),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled(" 路径 > ", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                format!("{}_", app.import_input_buffer),
+                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::from(""),
+        Line::from(Span::styled(
+            "[Enter 确认导入并热重载 / ESC 取消返回]",
+            Style::default().fg(Color::DarkGray),
+        )),
+    ];
+
+    let p = Paragraph::new(text).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Double)
+            .title(" ➕ 导入/添加自定义 YAML 配置 ")
+            .border_style(Style::default().fg(Color::Green)),
+    );
+
+    f.render_widget(p, area);
 }
 
 fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
